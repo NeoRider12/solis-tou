@@ -127,6 +127,7 @@ WR_AUS_MONATE = {12, 1}
 WR_SONNE_MIN_H = 0.5          # Sonnenscheindauer am Folgetag unter diesem Wert → Wechselrichter aus
 CID_WR_AN, CID_WR_AUS = 52, 54     # Solis-API für Hybrid-/Speicher-Wechselrichter (laut Test prüfen!)
 WR_WERT_AN, WR_WERT_AUS = "190", "222"
+WR_KANDIDATEN = (52, 54, 48, 53)  # werden von "wr-status" einzeln gelesen
 STANDORT = os.environ.get("SOLIS_STANDORT", "").strip()   # "Breite,Länge" – nur als Secret!
 WETTER_URL = "https://api.open-meteo.com/v1/forecast"
 
@@ -187,6 +188,12 @@ class Fehler(Exception):
 class CloudFehler(Fehler):
     """Cloud nicht erreichbar / gestört (Timeout, 502 …) – meist vorübergehend."""
 
+
+class KeinRetry(Fehler):
+    """API lehnt den Aufruf grundsätzlich ab (z. B. B0610 = keine Berechtigung) – nicht wiederholen."""
+
+
+KEINE_WIEDERHOLUNG = {"B0610"}
 
 CLOUD_PREFIX = "Cloud-Aussetzer"
 
@@ -539,8 +546,13 @@ def _post(endpoint: str, payload: dict) -> object:
             r.raise_for_status()
             js = r.json()
             if str(js.get("code")) != "0":
+                if str(js.get("code")) in KEINE_WIEDERHOLUNG:
+                    # z. B. fehlende Berechtigung: Wiederholen bringt nichts, sofort melden
+                    raise KeinRetry(f"{endpoint}: API-Fehler {js.get('code')}: {js.get('msg')}")
                 raise Fehler(f"API-Fehler {js.get('code')}: {js.get('msg')}")
             return js.get("data")
+        except KeinRetry:
+            raise
         except Exception as e:  # noqa: BLE001
             last_err = e
             if attempt < 2:
@@ -1107,7 +1119,18 @@ def _ablauf(a, now: datetime) -> int:
         return 0
 
     if a.command == "wr-status":
-        print(f"Wechselrichter: {wr_zustand()}  (Protokoll: {'AUS' if wr_aus_laut_protokoll() else 'AN'})")
+        # Kandidaten einzeln lesen: 52/54 = Hybrid/Speicher, 48/53 = reine PV-Wechselrichter
+        print("Ein/Aus-Parameter (nur lesen; 190 = an, 222 = aus):")
+        for cid in WR_KANDIDATEN:
+            try:
+                print(f"  CID {cid}: {read_cid(cid)!r}  → erlaubt")
+            except Fehler as e:
+                print(f"  CID {cid}: verweigert/Fehler – {e}")
+        try:
+            print(f"Wechselrichter (CID {CID_WR_AN}/{CID_WR_AUS}): {wr_zustand()}")
+        except Fehler:
+            pass
+        print(f"Protokoll: {'AUS' if wr_aus_laut_protokoll() else 'AN'}")
         print(f"Automatik nachts aus: {'AKTIV' if WR_AUS_AKTIV else 'aus'} (Monate {sorted(WR_AUS_MONATE)}, "
               f"Sonne morgen < {WR_SONNE_MIN_H} h)")
         return 0
