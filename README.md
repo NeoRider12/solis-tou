@@ -44,7 +44,7 @@ Zugangsdaten stehen nie im Code, sondern nur in den **Secrets** dieses Repos. Se
 
 | Datei | Zweck |
 |---|---|
-| `solis_tou.py` | Das Skript (status / auto / on / off / ladeslot / grenzen / pv / wr-status / wr-aus / wr-an / wetter / protokoll) |
+| `solis_tou.py` | Das Skript (status / auto / on / off / ladeslot / grenzen / pv / wr-status / wr-aus / wr-an / protokoll) |
 | `requirements.txt` | Python-Abhängigkeit (`requests`) |
 | `.github/workflows/solis-tou.yml` | externer Start (cron-job.org), manueller Start, Protokoll-Speicherung |
 | `ZEITPLAN.md` | Tabelle aller Läufe und Schaltzeiten |
@@ -62,7 +62,6 @@ Zugangsdaten stehen nie im Code, sondern nur in den **Secrets** dieses Repos. Se
    | `SOLIS_KEY_ID` | API KeyID aus SolisCloud |
    | `SOLIS_KEY_SECRET` | API KeySecret aus SolisCloud |
    | `SOLIS_INVERTER_SN` | Seriennummer des Wechselrichters |
-   | `SOLIS_STANDORT` | *optional:* Koordinaten `Breite,Länge` für den Wetterbericht (Wechselrichter nachts aus) |
    | `PROTOKOLL_TOKEN` | der Fine-grained Token aus Schritt 2 |
 
    Heißt das Protokoll-Repo anders, lege unter *Variables* die Variable `PROTOKOLL_REPO` an (z. B. `meinname/anderer-name`).
@@ -141,21 +140,18 @@ Im Winter steht der Akku morgens oft leer an der Entladegrenze – er kann dann 
   ```
   (Minuten 0, 30, 45, Stunden 8–15, Jan/Feb/Nov/Dez – die :15 macht der Hauptjob, so laufen nie zwei Jobs gleichzeitig). Reaktionszeit dann ≤ ca. 20 Min. (15 Min. Takt + bis 5 Min. Datenverzug des Loggers).
 
-## Wechselrichter nachts aus (Dezember–Januar, optional)
+## Wechselrichter nachts aus (Dezember–Januar, vorbereitet)
 
-Bei grauem Wetter kann der Speicher-Wechselrichter zusätzlich zum TOU-Schlaf **ausgeschaltet** werden: keine Netzaufschaltung, der Akku wird weder geladen noch entladen. Wechselrichter und Datenlogger bleiben versorgt, die Messwerte (Netz, SOC) laufen weiter. Das spart rund 15 W.
+Der Speicher-Wechselrichter (RAI) schaltet nur den Akku parallel zum Netz auf – die PV-Module hängen an eigenen Mikrowechselrichtern. Im Dezember und Januar kann er deshalb zusammen mit dem TOU-Schlaf **ausgeschaltet** werden: keine Netzaufschaltung, der Akku wird weder geladen noch entladen. Wechselrichter und Datenlogger bleiben versorgt, die Messwerte (Netz, SOC) laufen weiter. Das spart rund 15 W.
 
-- **Wann aus:** Beim Prüflauf am Abend, sobald TOU an ist, holt das Skript **einmal pro Nacht** den Wetterbericht für den kommenden Tag von [Open-Meteo](https://open-meteo.com) (kostenlos, ohne Schlüssel). Liegt die vorhergesagte **Sonnenscheindauer unter 30 Minuten** (`WR_SONNE_MIN_H`), wird der Wechselrichter ausgeschaltet.
-- **Wann an:** **Immer zusammen mit TOU aus** – also wenn die Sonne den Akku weckt (Einspeisung ≥ 50 W). Zusätzlich prüft jeder Lauf: TOU aus, aber Wechselrichter laut Protokoll noch aus → einschalten. Scheitert das zweimal in Folge: Fehler + E-Mail.
-- **Mehrere graue Tage:** Der Wechselrichter bleibt aus, bis die Sonne kommt.
-- **Wetterbericht nicht lesbar:** Der Wechselrichter bleibt an (Warnung im Log).
-- **API:** CID **52** = an (Wert 190), CID **54** = aus (Wert 222), wie bei Solis-Hybrid-/Speicher-Wechselrichtern üblich.
-- **Standort:** Secret `SOLIS_STANDORT` im Format `Breite,Länge` (z. B. aus Google Maps). Er wird nur an Open-Meteo geschickt und nie ausgegeben.
-- **Einschalten der Automatik** (`WR_AUS_AKTIV = True`) erst nach dem Test:
-  1. `wr-status` – zeigt den Zustand (CID 52/54 sollten beide 190 = an zeigen).
-  2. `wr-aus` – in der App prüfen, ob der Wechselrichter vom Netz geht; dann `wr-status` (beide 222).
-  3. `wr-an` – wieder einschalten, `wr-status` (beide 190).
-  4. `wetter` – zeigt die Vorhersage für heute und morgen und was die Automatik entscheiden würde.
+- **Aus:** Sobald TOU an ist (Dezember, Januar), höchstens ein Versuch pro Nacht.
+- **An:** **Immer zusammen mit TOU aus** – also wenn die Sonne den Akku weckt (Einspeisung ≥ 50 W). Jeder Lauf prüft zusätzlich: TOU aus, aber Wechselrichter laut Protokoll noch aus → einschalten. Scheitert das zweimal in Folge: Fehler + E-Mail.
+- **Kein Wetterbericht nötig:** Kommt doch Sonne, wird er beim Wecken wieder eingeschaltet. An sonnigen Tagen kostet das nur eine (schonende) Relaisschaltung.
+- **API:** CID **52** = an (Wert 190), CID **54** = aus (Wert 222). Dafür braucht der API-Zugang eine eigene Freigabe von Solis (sonst Fehler B0610 „Access denied“).
+- **Einschalten der Automatik** (`WR_AUS_AKTIV = True`) erst nach Freigabe und Test:
+  1. `wr-status` – CID 52/54 sollten „erlaubt“ und 190 (= an) zeigen.
+  2. `wr-aus` – in der App prüfen, ob der Wechselrichter vom Netz geht; `wr-status` zeigt 222.
+  3. `wr-an` – wieder einschalten, `wr-status` zeigt 190.
 
 ## Entladegrenze im Winter
 

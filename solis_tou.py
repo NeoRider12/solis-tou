@@ -117,19 +117,17 @@ ODSOC_STEUERN = True
 ODSOC_SCHREIBEN = True    # False = nur prüfen und bei Abweichung täglich per Mail erinnern
 ODSOC_CID = 158           # bestätigt am 23.10.2026 (Abgleich mit der Solis-App)
 ODSOC_NORMAL = 15         # Overdischarge-SOC außerhalb des Winters (bewusst = SOC-Schwelle)
-# Wechselrichter nachts vom Netz (Dez–Jan): Schaltet TOU abends ein (oder ist schon an) und sagt der
-# Wetterbericht für den kommenden Tag keine Sonne voraus, wird der Speicher-Wechselrichter AUS-
-# geschaltet: keine Netzaufschaltung, Akku wird weder geladen noch entladen, spart ca. 15 W.
+# Wechselrichter nachts vom Netz (Dez–Jan): Ist TOU an, wird der Speicher-Wechselrichter AUS-
+# geschaltet (keine Netzaufschaltung, Akku wird weder geladen noch entladen, spart ca. 15 W).
 # Wechselrichter und Datenlogger bleiben versorgt, Messwerte (psum, SOC) laufen weiter.
 # Wieder AN geht er IMMER zusammen mit TOU AUS (z. B. wenn die Sonne den Akku weckt).
-WR_AUS_AKTIV = False          # erst nach dem Test mit wr-status / wr-aus / wr-an auf True setzen
+# Die PV hängt an eigenen Mikrowechselrichtern und ist davon nicht betroffen.
+WR_AUS_AKTIV = False          # erst auf True, wenn Solis die API-Rechte für CID 52/54 freigeschaltet
+                              # hat und der Test mit wr-status / wr-aus / wr-an geklappt hat
 WR_AUS_MONATE = {12, 1}
-WR_SONNE_MIN_H = 0.5          # Sonnenscheindauer am Folgetag unter diesem Wert → Wechselrichter aus
-CID_WR_AN, CID_WR_AUS = 52, 54     # Solis-API für Hybrid-/Speicher-Wechselrichter (laut Test prüfen!)
+CID_WR_AN, CID_WR_AUS = 52, 54     # Solis-API für Hybrid-/Speicher-Wechselrichter
 WR_WERT_AN, WR_WERT_AUS = "190", "222"
-WR_KANDIDATEN = (52, 54, 48, 53)  # werden von "wr-status" einzeln gelesen
-STANDORT = os.environ.get("SOLIS_STANDORT", "").strip()   # "Breite,Länge" – nur als Secret!
-WETTER_URL = "https://api.open-meteo.com/v1/forecast"
+WR_KANDIDATEN = (52, 54)           # werden von "wr-status" einzeln gelesen (48/53 kennt der RAI nicht)
 
 GRENZEN_KANDIDATEN = {    # werden von "grenzen" nur gelesen (beim RAI-3K-48ES-5G bestätigt)
     157: "Reserve-/Backup-SOC",
@@ -1008,32 +1006,6 @@ def wr_aus_laut_protokoll() -> bool:
     return False
 
 
-def wetter_morgen(tag: date) -> dict:
-    """Open-Meteo-Vorhersage für den Tag: Sonnenscheindauer (h), Einstrahlung (MJ/m²),
-    Wettercode, Bewölkung (%), Niederschlag (mm). Der Standort kommt nur aus dem Secret."""
-    try:
-        breite, laenge = (float(x) for x in STANDORT.split(","))
-    except ValueError:
-        raise Fehler("Secret SOLIS_STANDORT fehlt oder ist nicht im Format 'Breite,Länge'")
-    try:
-        r = requests.get(WETTER_URL, timeout=15, params={
-            "latitude": breite, "longitude": laenge, "timezone": "Europe/Berlin",
-            "start_date": tag.isoformat(), "end_date": tag.isoformat(),
-            "daily": "sunshine_duration,shortwave_radiation_sum,weather_code,cloud_cover_mean,precipitation_sum"})
-        r.raise_for_status()
-        d = r.json()["daily"]
-        return {"sonne_h": (d["sunshine_duration"][0] or 0) / 3600,
-                "strahlung": d["shortwave_radiation_sum"][0], "code": d["weather_code"][0],
-                "wolken": d["cloud_cover_mean"][0], "regen": d["precipitation_sum"][0]}
-    except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as e:
-        raise Fehler(f"Wetterbericht nicht lesbar: {e}")
-
-
-def wetter_text(tag: date, w: dict) -> str:
-    return (f"{tag:%d.%m.}: Sonne {w['sonne_h']:.1f} h, Einstrahlung {w['strahlung']} MJ/m², "
-            f"Bewölkung {w['wolken']} %, Niederschlag {w['regen']} mm, Wettercode {w['code']}")
-
-
 def zeige_grenzen() -> None:
     """Liest die Kandidaten-CIDs für SOC-Grenzen (nur lesen) – zum Abgleich mit der Solis-App."""
     print("SOC-Grenzen (nur gelesen) – bitte mit den Werten in der Solis-App vergleichen:")
@@ -1049,7 +1021,7 @@ def zeige_grenzen() -> None:
 def main() -> int:
     p = argparse.ArgumentParser(description="Solis TOU / Akku-Schlaf per SolisCloud-API")
     p.add_argument("command", choices=["status", "auto", "on", "off", "ladeslot", "grenzen", "pv", "protokoll",
-                                       "wr-status", "wr-aus", "wr-an", "wetter"])
+                                       "wr-status", "wr-aus", "wr-an"])
     p.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts schreiben")
     a = p.parse_args()
 
@@ -1119,7 +1091,6 @@ def _ablauf(a, now: datetime) -> int:
         return 0
 
     if a.command == "wr-status":
-        # Kandidaten einzeln lesen: 52/54 = Hybrid/Speicher, 48/53 = reine PV-Wechselrichter
         print("Ein/Aus-Parameter (nur lesen; 190 = an, 222 = aus):")
         for cid in WR_KANDIDATEN:
             try:
@@ -1131,20 +1102,11 @@ def _ablauf(a, now: datetime) -> int:
         except Fehler:
             pass
         print(f"Protokoll: {'AUS' if wr_aus_laut_protokoll() else 'AN'}")
-        print(f"Automatik nachts aus: {'AKTIV' if WR_AUS_AKTIV else 'aus'} (Monate {sorted(WR_AUS_MONATE)}, "
-              f"Sonne morgen < {WR_SONNE_MIN_H} h)")
+        print(f"Automatik nachts aus: {'AKTIV' if WR_AUS_AKTIV else 'aus'} (Monate {sorted(WR_AUS_MONATE)})")
         return 0
 
     if a.command in ("wr-aus", "wr-an"):
         return 0 if wr_schalten(a.command == "wr-an", a.dry_run) else 1
-
-    if a.command == "wetter":
-        heute = now.date()
-        for tag in (heute, heute + timedelta(days=1)):
-            w = wetter_morgen(tag)
-            entscheidung = "Wechselrichter dürfte AUS" if w["sonne_h"] < WR_SONNE_MIN_H else "Wechselrichter bleibt AN"
-            print(f"{wetter_text(tag, w)}  → {entscheidung}")
-        return 0
 
     if a.command in ("on", "off"):
         return 0 if schalte(a.command == "on", a.dry_run) else 1
@@ -1272,9 +1234,9 @@ def _ablauf(a, now: datetime) -> int:
 
 
 def wr_automatik(now: datetime, tou_nach_lauf: bool) -> int:
-    """1. Grundregel: TOU aus, aber Wechselrichter laut Protokoll aus → einschalten.
-       2. Abends (Dez–Jan, TOU an): einmal pro Nacht den Wetterbericht für den Folgetag prüfen;
-          keine Sonne → Wechselrichter aus. Rückgabe: Exit-Code (1 = Fehler + E-Mail)."""
+    """1. TOU aus, aber Wechselrichter laut Protokoll aus → einschalten (zweimal gescheitert = Mail).
+       2. Dez–Jan: TOU an und Wechselrichter an → ausschalten, höchstens ein Versuch pro Nacht.
+       Rückgabe: Exit-Code (1 = Fehler + E-Mail)."""
     rc = 0
     try:
         if not tou_nach_lauf and wr_aus_laut_protokoll():
@@ -1287,24 +1249,11 @@ def wr_automatik(now: datetime, tou_nach_lauf: bool) -> int:
                     print("FEHLER: Wechselrichter zweimal nicht eingeschaltet – bitte in der App prüfen!")
                     protokolliere("FEHLER", None, "Wechselrichter zweimal nicht eingeschaltet")
                     rc = 1
-            return rc
-        nacht = nacht_datum(now)
-        if (tou_nach_lauf and phase(now) == "pruefen" and now.month in WR_AUS_MONATE
-                and not wr_aus_laut_protokoll()
-                and not any(e["nacht"] == nacht.isoformat() and e["ereignis"] in ("WETTER", "WR_AUS")
-                            for e in lies_ereignisse())):
-            tag = nacht + timedelta(days=1)
-            try:
-                w = wetter_morgen(tag)
-            except Fehler as e:
-                print(f"::warning::{e} – Wechselrichter bleibt an.")
-                return rc
-            print(wetter_text(tag, w))
-            if w["sonne_h"] < WR_SONNE_MIN_H:
-                LOG["wr_grund"] = f"Sonne {tag:%d.%m.} {w['sonne_h']:.1f} h → "
-                wr_schalten(False, False)
-            else:
-                protokolliere("WETTER", None, f"Sonne {tag:%d.%m.} {w['sonne_h']:.1f} h – Wechselrichter bleibt an")
+        elif (tou_nach_lauf and now.month in WR_AUS_MONATE and not wr_aus_laut_protokoll()
+              and not any(e["nacht"] == nacht_datum(now).isoformat() and e["ereignis"] == "WR_AUS"
+                          for e in lies_ereignisse())):
+            LOG["wr_grund"] = "TOU an → "
+            wr_schalten(False, False)
     except Fehler as e:
         print(f"::warning::Wechselrichter-Automatik: {e}")
     return rc
