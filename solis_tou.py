@@ -117,6 +117,19 @@ ODSOC_STEUERN = True
 ODSOC_SCHREIBEN = True    # False = nur prüfen und bei Abweichung täglich per Mail erinnern
 ODSOC_CID = 158           # bestätigt am 23.10.2026 (Abgleich mit der Solis-App)
 ODSOC_NORMAL = 15         # Overdischarge-SOC außerhalb des Winters (bewusst = SOC-Schwelle)
+# Wechselrichter nachts vom Netz (Dez–Jan): Schaltet TOU abends ein (oder ist schon an) und sagt der
+# Wetterbericht für den kommenden Tag keine Sonne voraus, wird der Speicher-Wechselrichter AUS-
+# geschaltet: keine Netzaufschaltung, Akku wird weder geladen noch entladen, spart ca. 15 W.
+# Wechselrichter und Datenlogger bleiben versorgt, Messwerte (psum, SOC) laufen weiter.
+# Wieder AN geht er IMMER zusammen mit TOU AUS (z. B. wenn die Sonne den Akku weckt).
+WR_AUS_AKTIV = False          # erst nach dem Test mit wr-status / wr-aus / wr-an auf True setzen
+WR_AUS_MONATE = {12, 1}
+WR_SONNE_MIN_H = 0.5          # Sonnenscheindauer am Folgetag unter diesem Wert → Wechselrichter aus
+CID_WR_AN, CID_WR_AUS = 52, 54     # Solis-API für Hybrid-/Speicher-Wechselrichter (laut Test prüfen!)
+WR_WERT_AN, WR_WERT_AUS = "190", "222"
+STANDORT = os.environ.get("SOLIS_STANDORT", "").strip()   # "Breite,Länge" – nur als Secret!
+WETTER_URL = "https://api.open-meteo.com/v1/forecast"
+
 GRENZEN_KANDIDATEN = {    # werden von "grenzen" nur gelesen (beim RAI-3K-48ES-5G bestätigt)
     157: "Reserve-/Backup-SOC",
     158: "Overdischarge-SOC (Entladegrenze)",
@@ -284,6 +297,9 @@ def werte_nacht_aus(d: date, evs: list[dict], vorbei: bool = True) -> dict:
             hinweise.append(f"{e['zeit'][11:]} {e['ereignis'].replace('_', ' ')} manuell")
         if e["ereignis"] in ("TOU_AN", "TOU_AUS") and "unbestätigt" in e["info"]:
             hinweise.append(f"{e['zeit'][11:]} {e['ereignis'].replace('_', ' ')} unbestätigt")
+        if e["ereignis"] in ("WR_AUS", "WR_AN") and "war schon" not in e["info"]:
+            art = "aus" if e["ereignis"] == "WR_AUS" else "an"
+            hinweise.append(f"{e['zeit'][11:]} WR {art} ({e['info']})")
 
     weck = next((e for e in evs if e["ereignis"] == "WECKEN"), None)
     if weck:
@@ -340,7 +356,8 @@ def _markierung(n: dict) -> str:
     ⚠ = sonstige Hinweise (Fehler, Warnungen, Ladeslot …)."""
     if n["geweckt"] and not n["probleme"]:
         return "✓"
-    relevant = [h for h in n["hinweise"] if not h.startswith("Winterschlaf: durchgeschlafen")]
+    relevant = [h for h in n["hinweise"] if not h.startswith("Winterschlaf: durchgeschlafen")
+                and not (" WR " in f" {h}" and "unbestätigt" not in h)]
     return "⚠" if relevant else ""
 
 
@@ -925,6 +942,86 @@ def zeige_pv() -> None:
             print(f"  {k:28} = {data[k]!r}")
 
 
+def wr_zustand() -> str:
+    """Liest CID 52 und 54. 'an'/'aus', wenn beide denselben bekannten Wert zeigen, sonst die Rohwerte."""
+    a, b = read_cid(CID_WR_AN).strip(), read_cid(CID_WR_AUS).strip()
+    if a == b == WR_WERT_AN:
+        return "an"
+    if a == b == WR_WERT_AUS:
+        return "aus"
+    return f"unklar (CID {CID_WR_AN}={a!r}, CID {CID_WR_AUS}={b!r})"
+
+
+def wr_schalten(an: bool, dry_run: bool) -> bool:
+    """Schaltet den Wechselrichter AN (CID 52 = 190) oder AUS (CID 54 = 222), ein Schreibbefehl,
+    danach Kontrolle durch Zurücklesen. Rückgabe True = bestätigt (oder war schon so)."""
+    ziel_wert = WR_WERT_AN if an else WR_WERT_AUS
+    text = "AN" if an else "AUS"
+    ereignis = "WR_AN" if an else "WR_AUS"
+    cid = CID_WR_AN if an else CID_WR_AUS
+    alt = read_cid(cid).strip()
+    if alt == ziel_wert:
+        print(f"Wechselrichter ist bereits {text}.")
+        protokolliere(ereignis, LOG.get("soc"), "war schon so")   # hält den Protokoll-Zustand aktuell
+        return True
+    print(f"Wechselrichter → {text} (CID {cid}: {alt} → {ziel_wert})")
+    if dry_run:
+        print("Dry-Run – es wurde nichts geschrieben.")
+        return True
+    write_cid(cid, ziel_wert, alt)
+    print("Schreibbefehl von der Cloud angenommen.")
+    if restzeit() < 25:
+        protokolliere(ereignis, LOG.get("soc"), "ohne Kontrolle (Zeitbudget)")
+        return True
+    ok, zurueck = zuruecklesen(CID_WR_AUS, lambda w: w.strip() == ziel_wert)
+    if ok is None:
+        protokolliere(ereignis, LOG.get("soc"), "Kontrolle unvollständig (Zeitbudget)")
+        return True
+    protokolliere(ereignis, LOG.get("soc"), f"{LOG.get('wr_grund', '')}{'bestätigt' if ok else 'unbestätigt'}")
+    if ok:
+        print(f"OK – Wechselrichter {text} bestätigt.")
+    else:
+        print(f"::warning::Wechselrichter {text} nicht bestätigt (gelesen: {zurueck or '?'}).")
+    return bool(ok)
+
+
+def wr_aus_laut_protokoll() -> bool:
+    """True, wenn der Wechselrichter laut Protokoll zuletzt ausgeschaltet und seitdem nicht
+    bestätigt wieder eingeschaltet wurde (spart das Abfragen bei jedem Lauf)."""
+    for e in reversed(lies_ereignisse()):
+        if e["ereignis"] == "WR_AUS":
+            return True
+        if e["ereignis"] == "WR_AN" and "unbestätigt" not in e["info"]:
+            return False
+    return False
+
+
+def wetter_morgen(tag: date) -> dict:
+    """Open-Meteo-Vorhersage für den Tag: Sonnenscheindauer (h), Einstrahlung (MJ/m²),
+    Wettercode, Bewölkung (%), Niederschlag (mm). Der Standort kommt nur aus dem Secret."""
+    try:
+        breite, laenge = (float(x) for x in STANDORT.split(","))
+    except ValueError:
+        raise Fehler("Secret SOLIS_STANDORT fehlt oder ist nicht im Format 'Breite,Länge'")
+    try:
+        r = requests.get(WETTER_URL, timeout=15, params={
+            "latitude": breite, "longitude": laenge, "timezone": "Europe/Berlin",
+            "start_date": tag.isoformat(), "end_date": tag.isoformat(),
+            "daily": "sunshine_duration,shortwave_radiation_sum,weather_code,cloud_cover_mean,precipitation_sum"})
+        r.raise_for_status()
+        d = r.json()["daily"]
+        return {"sonne_h": (d["sunshine_duration"][0] or 0) / 3600,
+                "strahlung": d["shortwave_radiation_sum"][0], "code": d["weather_code"][0],
+                "wolken": d["cloud_cover_mean"][0], "regen": d["precipitation_sum"][0]}
+    except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as e:
+        raise Fehler(f"Wetterbericht nicht lesbar: {e}")
+
+
+def wetter_text(tag: date, w: dict) -> str:
+    return (f"{tag:%d.%m.}: Sonne {w['sonne_h']:.1f} h, Einstrahlung {w['strahlung']} MJ/m², "
+            f"Bewölkung {w['wolken']} %, Niederschlag {w['regen']} mm, Wettercode {w['code']}")
+
+
 def zeige_grenzen() -> None:
     """Liest die Kandidaten-CIDs für SOC-Grenzen (nur lesen) – zum Abgleich mit der Solis-App."""
     print("SOC-Grenzen (nur gelesen) – bitte mit den Werten in der Solis-App vergleichen:")
@@ -939,7 +1036,8 @@ def zeige_grenzen() -> None:
 
 def main() -> int:
     p = argparse.ArgumentParser(description="Solis TOU / Akku-Schlaf per SolisCloud-API")
-    p.add_argument("command", choices=["status", "auto", "on", "off", "ladeslot", "grenzen", "pv", "protokoll"])
+    p.add_argument("command", choices=["status", "auto", "on", "off", "ladeslot", "grenzen", "pv", "protokoll",
+                                       "wr-status", "wr-aus", "wr-an", "wetter"])
     p.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts schreiben")
     a = p.parse_args()
 
@@ -955,6 +1053,7 @@ def main() -> int:
         print(erzeuge_markdown())
         return 0
 
+    LOG["wr_grund"] = ""
     LOG["aktiv"] = not a.dry_run and a.command != "status"
     LOG["quelle"] = "auto" if a.command == "auto" else "manuell"
     try:
@@ -1005,6 +1104,23 @@ def _ablauf(a, now: datetime) -> int:
 
     if a.command == "pv":
         zeige_pv()
+        return 0
+
+    if a.command == "wr-status":
+        print(f"Wechselrichter: {wr_zustand()}  (Protokoll: {'AUS' if wr_aus_laut_protokoll() else 'AN'})")
+        print(f"Automatik nachts aus: {'AKTIV' if WR_AUS_AKTIV else 'aus'} (Monate {sorted(WR_AUS_MONATE)}, "
+              f"Sonne morgen < {WR_SONNE_MIN_H} h)")
+        return 0
+
+    if a.command in ("wr-aus", "wr-an"):
+        return 0 if wr_schalten(a.command == "wr-an", a.dry_run) else 1
+
+    if a.command == "wetter":
+        heute = now.date()
+        for tag in (heute, heute + timedelta(days=1)):
+            w = wetter_morgen(tag)
+            entscheidung = "Wechselrichter dürfte AUS" if w["sonne_h"] < WR_SONNE_MIN_H else "Wechselrichter bleibt AN"
+            print(f"{wetter_text(tag, w)}  → {entscheidung}")
         return 0
 
     if a.command in ("on", "off"):
@@ -1110,6 +1226,9 @@ def _ablauf(a, now: datetime) -> int:
     elif soc_folgefehler:
         rc = 1   # SOC zweimal in Folge nicht lesbar → roter Lauf + E-Mail
 
+    if WR_AUS_AKTIV and a.command == "auto" and not a.dry_run:
+        rc = max(rc, wr_automatik(now, tou_an if soll is None else soll))
+
     # Ladeslot nur noch um 07:15 abgleichen (+ 10:15 als Reserve, falls die Cloud morgens hakt) –
     # spart viele atRead-Abfragen; der Slot ändert sich ohnehin nur ein paar Mal im Jahr.
     abgleich_jetzt = now.hour in ABGLEICH_STUNDEN and 10 <= now.minute < 30
@@ -1126,6 +1245,45 @@ def _ablauf(a, now: datetime) -> int:
             except Fehler as e:
                 print(f"::warning::Entladegrenze-Abgleich fehlgeschlagen: {e}")
                 protokolliere("WARNUNG", None, f"Entladegrenze-Abgleich: {e}")
+    return rc
+
+
+def wr_automatik(now: datetime, tou_nach_lauf: bool) -> int:
+    """1. Grundregel: TOU aus, aber Wechselrichter laut Protokoll aus → einschalten.
+       2. Abends (Dez–Jan, TOU an): einmal pro Nacht den Wetterbericht für den Folgetag prüfen;
+          keine Sonne → Wechselrichter aus. Rückgabe: Exit-Code (1 = Fehler + E-Mail)."""
+    rc = 0
+    try:
+        if not tou_nach_lauf and wr_aus_laut_protokoll():
+            LOG["wr_grund"] = "TOU aus → "
+            if not wr_schalten(True, False):
+                zuvor = any(e["ereignis"] == "WR_AN" and "unbestätigt" in e["info"]
+                            and timedelta(minutes=1) < now - datetime.strptime(e["zeit"], "%Y-%m-%d %H:%M")
+                            <= timedelta(minutes=75) for e in lies_ereignisse())
+                if zuvor:
+                    print("FEHLER: Wechselrichter zweimal nicht eingeschaltet – bitte in der App prüfen!")
+                    protokolliere("FEHLER", None, "Wechselrichter zweimal nicht eingeschaltet")
+                    rc = 1
+            return rc
+        nacht = nacht_datum(now)
+        if (tou_nach_lauf and phase(now) == "pruefen" and now.month in WR_AUS_MONATE
+                and not wr_aus_laut_protokoll()
+                and not any(e["nacht"] == nacht.isoformat() and e["ereignis"] in ("WETTER", "WR_AUS")
+                            for e in lies_ereignisse())):
+            tag = nacht + timedelta(days=1)
+            try:
+                w = wetter_morgen(tag)
+            except Fehler as e:
+                print(f"::warning::{e} – Wechselrichter bleibt an.")
+                return rc
+            print(wetter_text(tag, w))
+            if w["sonne_h"] < WR_SONNE_MIN_H:
+                LOG["wr_grund"] = f"Sonne {tag:%d.%m.} {w['sonne_h']:.1f} h → "
+                wr_schalten(False, False)
+            else:
+                protokolliere("WETTER", None, f"Sonne {tag:%d.%m.} {w['sonne_h']:.1f} h – Wechselrichter bleibt an")
+    except Fehler as e:
+        print(f"::warning::Wechselrichter-Automatik: {e}")
     return rc
 
 

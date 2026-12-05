@@ -15,7 +15,7 @@ on:
       command:
         description: "Befehl"
         type: choice
-        options: ["status", "auto", "on", "off", "ladeslot", "grenzen", "pv", "protokoll", "extern"]   # in Anführungszeichen! Sonst macht YAML aus on/off true/false
+        options: ["status", "auto", "on", "off", "ladeslot", "grenzen", "pv", "wr-status", "wr-aus", "wr-an", "wetter", "protokoll", "extern"]   # in Anführungszeichen! Sonst macht YAML aus on/off true/false
         default: "status"
       dry_run:
         description: "Nur anzeigen, nichts schreiben (Dry-Run)"
@@ -69,6 +69,7 @@ jobs:
           SOLIS_KEY_ID: ${{ secrets.SOLIS_KEY_ID }}
           SOLIS_KEY_SECRET: ${{ secrets.SOLIS_KEY_SECRET }}
           SOLIS_INVERTER_SN: ${{ secrets.SOLIS_INVERTER_SN }}
+          SOLIS_STANDORT: ${{ secrets.SOLIS_STANDORT }}   # nur für den Wetterbericht (wird nie ausgegeben)
           TZ: Europe/Berlin       # Skript rechnet in deutscher Ortszeit (inkl. Sommerzeit)
           PROTOKOLL_DIR: ${{ steps.prot.outcome == 'success' && 'protokoll-repo' || '' }}
           # "extern" (cron-job.org): immer "auto", scharf und still; sonst: Auswahl aus dem Formular
