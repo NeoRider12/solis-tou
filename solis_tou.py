@@ -46,8 +46,6 @@ Exit-Code 1 bei Fehlern → GitHub markiert den Lauf rot und schickt eine E-Mail
 
 Benötigt: pip install requests
 Umgebungsvariablen: SOLIS_KEY_ID, SOLIS_KEY_SECRET, SOLIS_INVERTER_SN
-  Nur für WR_WEG = "web" (Ein/Aus über die Weboberfläche):
-  SOLIS_WEB_USER, SOLIS_WEB_PASS (optional SOLIS_WEB_DEVICE_ID)
 """
 
 import argparse
@@ -57,7 +55,6 @@ import hashlib
 import hmac
 import json
 import os
-import secrets
 import sys
 import time
 from datetime import date, datetime, timedelta
@@ -125,22 +122,12 @@ ODSOC_NORMAL = 15         # Overdischarge-SOC außerhalb des Winters (bewusst = 
 # Wechselrichter und Datenlogger bleiben versorgt, Messwerte (psum, SOC) laufen weiter.
 # Wieder AN geht er IMMER zusammen mit TOU AUS (z. B. wenn die Sonne den Akku weckt).
 # Die PV hängt an eigenen Mikrowechselrichtern und ist davon nicht betroffen.
-WR_AUS_AKTIV = False          # erst auf True, wenn der Test mit wr-aus / wr-an einmal von Hand
-                              # geklappt hat. Mit WR_WEG = "web" ist dafür KEINE Solis-Freigabe
-                              # nötig; mit WR_WEG = "api" erst nach Freigabe von CID 52/54.
+WR_AUS_AKTIV = False          # erst auf True, wenn Solis die API-Rechte für CID 52/54 freigeschaltet
+                              # hat und der Test mit wr-status / wr-aus / wr-an geklappt hat
 WR_AUS_MONATE = {12, 1}
 CID_WR_AN, CID_WR_AUS = 52, 54     # Solis-API für Hybrid-/Speicher-Wechselrichter
 WR_WERT_AN, WR_WERT_AUS = "190", "222"
 WR_KANDIDATEN = (52, 54)           # werden von "wr-status" einzeln gelesen (48/53 kennt der RAI nicht)
-# Weg zum Ein/Ausschalten:
-#   "api" – offizielle Cloud-API (CID 52/54). Robust, braucht aber die Solis-Parameterfreigabe
-#           (ohne sie kommt B0610).
-#   "web" – SolisCloud-Weboberfläche wie ein Browser (Konto-Login, atCommand). Schaltet denselben
-#           Wert auch OHNE die Freigabe, ist aber ein inoffizieller, undokumentierter Weg und
-#           braucht das Konto-Passwort. Angemeldet wird NUR in Läufen, die wirklich schalten;
-#           danach wird zurückgelesen und sofort abgemeldet. Alles Übrige (TOU, Ladeslot,
-#           Grenzen) läuft weiter über die offizielle API.
-WR_WEG = "web"
 
 GRENZEN_KANDIDATEN = {    # werden von "grenzen" nur gelesen (beim RAI-3K-48ES-5G bestätigt)
     157: "Reserve-/Backup-SOC",
@@ -176,15 +163,6 @@ BASE_URL = "https://www.soliscloud.com:13333"
 API_ID = os.environ.get("SOLIS_KEY_ID", "")
 API_SECRET = os.environ.get("SOLIS_KEY_SECRET", "")
 INVERTER_SN = os.environ.get("SOLIS_INVERTER_SN", "")
-
-# Nur für WR_WEG = "web": Anmeldung an der SolisCloud-Weboberfläche. Das Passwort steht als
-# Secret in der Umgebung und wird nie ausgegeben. Die interne Geräte-ID der Weboberfläche (weder
-# Seriennummer noch Plant-ID) sucht das Skript nach dem Login selbst über SOLIS_INVERTER_SN;
-# SOLIS_WEB_DEVICE_ID ist nur optional (überspringt die Suche).
-WEB_BASE = "https://www.soliscloud.com"
-WEB_USER = os.environ.get("SOLIS_WEB_USER", "")
-WEB_PASS = os.environ.get("SOLIS_WEB_PASS", "")
-WEB_DEVICE_ID = os.environ.get("SOLIS_WEB_DEVICE_ID", "")
 
 CID_STORAGE_MODE = 636       # Bitfeld Speichermodus (≙ Modbus 43110)
 CID_CHARGE_DISCHARGE = 103   # Lade-/Entladezeiten und -ströme (3 Slots)
@@ -974,161 +952,8 @@ def zeige_pv() -> None:
             print(f"  {k:28} = {data[k]!r}")
 
 
-# --------------------------- Web-Sitzung (Ein/Aus) -------------------------
-# Die offizielle Cloud-API gibt Ein/Aus (CID 52/54) nur mit Parameterfreigabe frei (sonst B0610).
-# Die SolisCloud-Weboberfläche schaltet denselben Wert (Register 43007: 190 = an, 222 = aus) über
-# den Steuerbaum, auch ohne diese Freigabe. Dieses Modul meldet sich dafür wie der Browser an,
-# liest den aktuellen Wert, schaltet und meldet sich wieder ab. Das Passwort wird als MD5-Hash
-# gesendet (so macht es die Weboberfläche) und nie ausgegeben; die Sitzung hält den Cookie selbst.
-WEB_MENU_PID = "5164"       # Menüpunkt "on/off" im Steuerbaum
-WEB_ONOFF_CID = "5162"      # Kind-Knoten mit dem aktuellen Wert (Feld currentValue)
-WEB_WERT_AN, WEB_WERT_AUS = "190", "222"
-WEB_VERSION = "5.3.142"
-WEB_TIMEOUT = 20
-
-
-class WebSitzung:
-    """Kurzlebige angemeldete Sitzung auf der SolisCloud-Weboberfläche – nur für Ein/Aus."""
-
-    def __init__(self) -> None:
-        if not (WEB_USER and WEB_PASS):
-            raise Fehler("Fehlt: SOLIS_WEB_USER oder SOLIS_WEB_PASS")
-        self.s = requests.Session()
-        self.geraet = WEB_DEVICE_ID   # leer = nach dem Login über die Seriennummer nachschlagen
-        self.client_id = secrets.token_hex(32)   # wie die Browser-Geräte-Kennung, pro Lauf neu
-        self.angemeldet = False
-
-    def _headers(self, body: str) -> dict:
-        return {
-            "Content-MD5": base64.b64encode(hashlib.md5(body.encode()).digest()).decode(),
-            "Content-Type": "application/json;charset=UTF-8",
-            "language": "2",
-            "platform": "Web",
-            "time": formatdate(usegmt=True),
-            "version": WEB_VERSION,
-            "x-cloud-platform": "GLY",
-            "x-theme": "light",
-            "device-id": self.client_id,
-        }
-
-    def _post(self, pfad: str, payload: dict) -> dict:
-        if restzeit() < 6:
-            raise Fehler("Zeitbudget vor Web-Aufruf erschöpft")
-        voll = {**payload, "localTime": int(time.time() * 1000), "localTimeZone": 1, "language": "2"}
-        body = json.dumps(voll, separators=(",", ":"))
-        r = self.s.post(WEB_BASE + pfad, data=body, headers=self._headers(body),
-                        timeout=min(WEB_TIMEOUT, max(4, restzeit())))
-        r.raise_for_status()
-        js = r.json()
-        if not js.get("success") or str(js.get("code")) != "0":
-            # Passwort/Code nie mitloggen – nur der API-Code und die Meldung
-            raise Fehler(f"Web {pfad.split('/')[-1]}: {js.get('code')} {js.get('msg') or ''}".strip())
-        return js
-
-    def login(self) -> None:
-        self._post("/api/user/login2",
-                   {"userInfo": WEB_USER, "passWord": hashlib.md5(WEB_PASS.encode()).hexdigest(),
-                    "yingZhenType": 1})
-        self.angemeldet = True
-        if not self.geraet:
-            self.geraet = self._geraet_suchen()
-
-    def _geraet_suchen(self) -> str:
-        """Interne Geräte-ID der Weboberfläche über die Inverter-Liste und SOLIS_INVERTER_SN."""
-        js = self._post("/api/inverter/index/list",
-                        {"pageSize": 50, "pageNo": 1, "orderBy": "name", "orderByAsc": "true"})
-        recs = ((js.get("data") or {}).get("page") or {}).get("records") or []
-        treffer = [r for r in recs if INVERTER_SN and str(r.get("sn", "")).strip() == INVERTER_SN.strip()]
-        if not treffer and len(recs) == 1:
-            treffer = recs        # nur ein Wechselrichter im Konto
-        if not treffer or not treffer[0].get("id"):
-            raise Fehler("Wechselrichter in der Web-Liste nicht gefunden (SOLIS_INVERTER_SN prüfen)")
-        return str(treffer[0]["id"])
-
-    def logout(self) -> None:
-        if not self.angemeldet:
-            return
-        try:
-            self._post("/api/user/logout1", {})
-        except Exception:   # Abmelden darf keinen Lauf rot machen
-            pass
-        finally:
-            self.angemeldet = False
-
-    def _onoff_knoten(self) -> dict:
-        js = self._post("/api/device/control/webTree",
-                        {"pid": WEB_MENU_PID, "refreshParams": [],
-                         "deviceId": self.geraet, "deviceType": "inverter"})
-        for n in js.get("data") or []:
-            if str(n.get("id")) == WEB_ONOFF_CID:
-                return n
-        raise Fehler("Ein/Aus-Knoten (5162) nicht im Steuerbaum gefunden")
-
-    def zustand(self) -> str:
-        return str(self._onoff_knoten().get("currentValue", "")).strip()
-
-    def schalten(self, ziel_wert: str, alt_wert: str) -> None:
-        js = self._post("/api/device/atCommand",
-                        {"cid": WEB_ONOFF_CID, "value": ziel_wert, "yuanzhi": alt_wert,
-                         "deviceId": self.geraet, "deviceType": "inverter"})
-        for item in js.get("data") or []:
-            if str(item.get("code", "0")) != "0" or "Success" not in str(item.get("msg", "")):
-                raise Fehler(f"Web-Schaltbefehl abgelehnt: {item.get('msg')}")
-
-
-def wr_web_schalten(an: bool, dry_run: bool) -> bool:
-    """Ein/Aus über die Weboberfläche: anmelden, lesen, schalten, zurücklesen, abmelden."""
-    ziel = WEB_WERT_AN if an else WEB_WERT_AUS
-    text = "AN" if an else "AUS"
-    ereignis = "WR_AN" if an else "WR_AUS"
-    sitz = WebSitzung()
-    try:
-        sitz.login()
-        alt = sitz.zustand()
-        if alt == ziel:
-            print(f"Wechselrichter ist bereits {text}.")
-            protokolliere(ereignis, LOG.get("soc"), "war schon so")
-            return True
-        print(f"Wechselrichter → {text} (Web, {alt or '?'} → {ziel})")
-        if dry_run:
-            print("Dry-Run – es wurde nichts geschaltet.")
-            return True
-        sitz.schalten(ziel, alt or ziel)
-        print("Schaltbefehl von der Weboberfläche angenommen.")
-        if restzeit() < 20:
-            protokolliere(ereignis, LOG.get("soc"), "ohne Kontrolle (Zeitbudget)")
-            return True
-        ok, zurueck = None, ""
-        for pause in RUECKLESE_WARTEZEIT:
-            time.sleep(min(pause, max(0.0, restzeit() - 6)))
-            try:
-                zurueck = sitz.zustand()
-                ok = zurueck == ziel
-                if ok:
-                    break
-            except Fehler:
-                pass
-        protokolliere(ereignis, LOG.get("soc"),
-                      f"{LOG.get('wr_grund', '')}{'bestätigt' if ok else 'unbestätigt'}")
-        if ok:
-            print(f"OK – Wechselrichter {text} bestätigt.")
-        else:
-            print(f"::warning::Wechselrichter {text} nicht bestätigt (gelesen: {zurueck or '?'}).")
-        return bool(ok)
-    finally:
-        sitz.logout()
-
-
 def wr_zustand() -> str:
-    """Aktueller Ein/Aus-Zustand. Web: currentValue des Steuerbaums. API: CID 52/54."""
-    if WR_WEG == "web":
-        sitz = WebSitzung()
-        try:
-            sitz.login()
-            w = sitz.zustand()
-        finally:
-            sitz.logout()
-        return {WEB_WERT_AN: "an", WEB_WERT_AUS: "aus"}.get(w, f"unklar (Web: {w!r})")
+    """Liest CID 52 und 54. 'an'/'aus', wenn beide denselben bekannten Wert zeigen, sonst die Rohwerte."""
     a, b = read_cid(CID_WR_AN).strip(), read_cid(CID_WR_AUS).strip()
     if a == b == WR_WERT_AN:
         return "an"
@@ -1138,10 +963,8 @@ def wr_zustand() -> str:
 
 
 def wr_schalten(an: bool, dry_run: bool) -> bool:
-    """Schaltet den Wechselrichter AN (190) oder AUS (222), danach Kontrolle durch Zurücklesen.
-    Rückgabe True = bestätigt (oder war schon so). Weg je nach WR_WEG (Web oder offizielle API)."""
-    if WR_WEG == "web":
-        return wr_web_schalten(an, dry_run)
+    """Schaltet den Wechselrichter AN (CID 52 = 190) oder AUS (CID 54 = 222), ein Schreibbefehl,
+    danach Kontrolle durch Zurücklesen. Rückgabe True = bestätigt (oder war schon so)."""
     ziel_wert = WR_WERT_AN if an else WR_WERT_AUS
     text = "AN" if an else "AUS"
     ereignis = "WR_AN" if an else "WR_AUS"
@@ -1268,23 +1091,16 @@ def _ablauf(a, now: datetime) -> int:
         return 0
 
     if a.command == "wr-status":
-        print(f"Weg: {WR_WEG}  (190 = an, 222 = aus)")
-        if WR_WEG == "web":
+        print("Ein/Aus-Parameter (nur lesen; 190 = an, 222 = aus):")
+        for cid in WR_KANDIDATEN:
             try:
-                print(f"Wechselrichter (Weboberfläche): {wr_zustand()}")
+                print(f"  CID {cid}: {read_cid(cid)!r}  → erlaubt")
             except Fehler as e:
-                print(f"::warning::Web-Status nicht lesbar – {e}")
-        else:
-            print("Ein/Aus-Parameter (nur lesen):")
-            for cid in WR_KANDIDATEN:
-                try:
-                    print(f"  CID {cid}: {read_cid(cid)!r}  → erlaubt")
-                except Fehler as e:
-                    print(f"  CID {cid}: verweigert/Fehler – {e}")
-            try:
-                print(f"Wechselrichter (CID {CID_WR_AN}/{CID_WR_AUS}): {wr_zustand()}")
-            except Fehler:
-                pass
+                print(f"  CID {cid}: verweigert/Fehler – {e}")
+        try:
+            print(f"Wechselrichter (CID {CID_WR_AN}/{CID_WR_AUS}): {wr_zustand()}")
+        except Fehler:
+            pass
         print(f"Protokoll: {'AUS' if wr_aus_laut_protokoll() else 'AN'}")
         print(f"Automatik nachts aus: {'AKTIV' if WR_AUS_AKTIV else 'aus'} (Monate {sorted(WR_AUS_MONATE)})")
         return 0

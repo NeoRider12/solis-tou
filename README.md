@@ -147,22 +147,11 @@ Der Speicher-Wechselrichter (RAI) schaltet nur den Akku parallel zum Netz auf �
 - **Aus:** Sobald TOU an ist (Dezember, Januar), höchstens ein Versuch pro Nacht.
 - **An:** **Immer zusammen mit TOU aus** – also wenn die Sonne den Akku weckt (Einspeisung ≥ 50 W). Jeder Lauf prüft zusätzlich: TOU aus, aber Wechselrichter laut Protokoll noch aus → einschalten. Scheitert das zweimal in Folge: Fehler + E-Mail.
 - **Kein Wetterbericht nötig:** Kommt doch Sonne, wird er beim Wecken wieder eingeschaltet. An sonnigen Tagen kostet das nur eine (schonende) Relaisschaltung.
-- **Zwei Wege** (`WR_WEG` im Skript), beide schalten denselben Wert (Register 43007: 190 = an, 222 = aus):
-  - `"api"` – offizielle Cloud-API (CID **52**/**54**). Robust, braucht aber eine eigene Steuerfreigabe von Solis; ohne sie kommt Fehler B0610 „Access denied“.
-  - `"web"` – die SolisCloud-**Weboberfläche** wie ein Browser. Schaltet auch **ohne** diese Freigabe, ist aber ein inoffizieller, undokumentierter Weg und braucht das Konto-Passwort. Das Skript meldet sich **nur in Läufen an, die wirklich schalten** (Dez/Jan etwa zweimal am Tag), liest den Wert zurück und meldet sich sofort wieder ab. Alles Übrige (TOU, Ladeslot, Grenzen) bleibt bei der offiziellen API.
-- **Nur für `WR_WEG = "web"`** zusätzliche Secrets:
-
-  | Secret | Inhalt |
-  |---|---|
-  | `SOLIS_WEB_USER` | SolisCloud-Login (E-Mail) |
-  | `SOLIS_WEB_PASS` | SolisCloud-Passwort |
-  | `SOLIS_WEB_DEVICE_ID` | *optional* – interne Geräte-ID der Weboberfläche (weder Seriennummer noch Plant-ID). Ohne sie sucht das Skript sie nach dem Login selbst über `SOLIS_INVERTER_SN`. Zu finden in der Adresszeile unter Wechselrichter → Fernsteuerung (`…remoteControl?id=…`). |
-
-- **Einschalten der Automatik** (`WR_AUS_AKTIV = True`) erst nach einem Test von Hand:
-  1. `wr-status` – zeigt den Weg und den aktuellen Zustand (bei `api` zusätzlich, ob CID 52/54 „erlaubt“ sind).
-  2. `wr-aus` – in der App prüfen, ob der Wechselrichter vom Netz geht; `wr-status` zeigt „aus“.
-  3. `wr-an` – wieder einschalten, `wr-status` zeigt „an“.
-  4. Relais im Wechselrichter einmal mit eigenen Augen prüfen, dann `WR_AUS_AKTIV = True`.
+- **API:** CID **52** = an (Wert 190), CID **54** = aus (Wert 222). Dafür braucht der API-Zugang eine eigene Freigabe von Solis (sonst Fehler B0610 „Access denied“).
+- **Einschalten der Automatik** (`WR_AUS_AKTIV = True`) erst nach Freigabe und Test:
+  1. `wr-status` – CID 52/54 sollten „erlaubt“ und 190 (= an) zeigen.
+  2. `wr-aus` – in der App prüfen, ob der Wechselrichter vom Netz geht; `wr-status` zeigt 222.
+  3. `wr-an` – wieder einschalten, `wr-status` zeigt 190.
 
 ## Entladegrenze im Winter
 
