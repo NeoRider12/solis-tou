@@ -47,7 +47,7 @@ Exit-Code 1 bei Fehlern → GitHub markiert den Lauf rot und schickt eine E-Mail
 Benötigt: pip install requests
 Umgebungsvariablen: SOLIS_KEY_ID, SOLIS_KEY_SECRET, SOLIS_INVERTER_SN
   Nur für WR_WEG = "web" (Ein/Aus über die Weboberfläche):
-  SOLIS_WEB_USER, SOLIS_WEB_PASS (optional SOLIS_WEB_DEVICE_ID)
+  SOLIS_WEB_USER, SOLIS_WEB_PASS, SOLIS_WEB_SIGN_SECRET (optional SOLIS_WEB_DEVICE_ID)
 """
 
 import argparse
@@ -125,9 +125,8 @@ ODSOC_NORMAL = 15         # Overdischarge-SOC außerhalb des Winters (bewusst = 
 # Wechselrichter und Datenlogger bleiben versorgt, Messwerte (psum, SOC) laufen weiter.
 # Wieder AN geht er IMMER zusammen mit TOU AUS (z. B. wenn die Sonne den Akku weckt).
 # Die PV hängt an eigenen Mikrowechselrichtern und ist davon nicht betroffen.
-WR_AUS_AKTIV = False          # erst auf True, wenn der Test mit wr-aus / wr-an einmal von Hand
-                              # geklappt hat. Mit WR_WEG = "web" ist dafür KEINE Solis-Freigabe
-                              # nötig; mit WR_WEG = "api" erst nach Freigabe von CID 52/54.
+WR_AUS_AKTIV = True           # aktiv seit 10.12.2026 (wr-aus / wr-an per Web von Hand getestet).
+                              # Mit WR_WEG = "api" ginge es erst nach Freigabe von CID 52/54.
 WR_AUS_MONATE = {12, 1}
 CID_WR_AN, CID_WR_AUS = 52, 54     # Solis-API für Hybrid-/Speicher-Wechselrichter
 WR_WERT_AN, WR_WERT_AUS = "190", "222"
@@ -185,6 +184,7 @@ WEB_BASE = "https://www.soliscloud.com"
 WEB_USER = os.environ.get("SOLIS_WEB_USER", "")
 WEB_PASS = os.environ.get("SOLIS_WEB_PASS", "")
 WEB_DEVICE_ID = os.environ.get("SOLIS_WEB_DEVICE_ID", "")
+WEB_SIGN_SECRET = os.environ.get("SOLIS_WEB_SIGN_SECRET", "")   # interne Signatur der Weboberfläche
 
 CID_STORAGE_MODE = 636       # Bitfeld Speichermodus (≙ Modbus 43110)
 CID_CHARGE_DISCHARGE = 103   # Lade-/Entladezeiten und -ströme (3 Slots)
@@ -985,18 +985,18 @@ WEB_ONOFF_CID = "5162"      # Kind-Knoten mit dem aktuellen Wert (Feld currentVa
 WEB_WERT_AN, WEB_WERT_AUS = "190", "222"
 WEB_VERSION = "5.3.142"
 WEB_TIMEOUT = 20
-# Von der SolisCloud-Weboberfläche verwendete interne Request-Signatur.
-# Das ist NICHT SOLIS_KEY_SECRET / die offizielle API-Signatur.
+# Von der SolisCloud-Weboberfläche verwendete interne Request-Signatur ("WEB 2424:…").
+# Das ist NICHT SOLIS_KEY_SECRET / die offizielle API-Signatur. Der Schlüssel dazu steht im
+# Secret SOLIS_WEB_SIGN_SECRET (oben eingelesen), nicht im Code.
 WEB_SIGN_KEY_ID = "2424"
-WEB_SIGN_SECRET = "5704383536604a8bb94c83ebc059aa8c"
 
 
 class WebSitzung:
     """Kurzlebige angemeldete Sitzung auf der SolisCloud-Weboberfläche – nur für Ein/Aus."""
 
     def __init__(self) -> None:
-        if not (WEB_USER and WEB_PASS):
-            raise Fehler("Fehlt: SOLIS_WEB_USER oder SOLIS_WEB_PASS")
+        if not (WEB_USER and WEB_PASS and WEB_SIGN_SECRET):
+            raise Fehler("Fehlt: SOLIS_WEB_USER, SOLIS_WEB_PASS oder SOLIS_WEB_SIGN_SECRET")
         self.s = requests.Session()
         self.geraet = WEB_DEVICE_ID   # leer = nach dem Login über die Seriennummer nachschlagen
         self.client_id = secrets.token_hex(32)   # wie die Browser-Geräte-Kennung, pro Lauf neu
@@ -1035,10 +1035,14 @@ class WebSitzung:
             raise Fehler("Zeitbudget vor Web-Aufruf erschöpft")
         voll = {**payload, "localTime": int(time.time() * 1000), "localTimeZone": 1, "language": "2"}
         body = json.dumps(voll, separators=(",", ":"), ensure_ascii=False)
-        r = self.s.post(WEB_BASE + pfad, data=body, headers=self._headers(body, pfad),
-                        timeout=min(WEB_TIMEOUT, max(4, restzeit())))
-        r.raise_for_status()
-        js = r.json()
+        try:
+            r = self.s.post(WEB_BASE + pfad, data=body, headers=self._headers(body, pfad),
+                            timeout=min(WEB_TIMEOUT, max(4, restzeit())))
+            r.raise_for_status()
+            js = r.json()
+        except (requests.RequestException, ValueError) as e:
+            # Netz-/HTTP-/JSON-Fehler als Fehler melden → Automatik gibt nur eine Warnung aus
+            raise Fehler(f"Web {pfad.split('/')[-1]}: {type(e).__name__}") from None
         if not js.get("success") or str(js.get("code")) != "0":
             # Passwort/Code nie mitloggen – nur der API-Code und die Meldung
             raise Fehler(f"Web {pfad.split('/')[-1]}: {js.get('code')} {js.get('msg') or ''}".strip())
@@ -1444,7 +1448,13 @@ def wr_automatik(now: datetime, tou_nach_lauf: bool) -> int:
     try:
         if not tou_nach_lauf and wr_aus_laut_protokoll():
             LOG["wr_grund"] = "TOU aus → "
-            if not wr_schalten(True, False):
+            try:
+                ok = wr_schalten(True, False)
+            except Fehler as e:   # Cloud/Web nicht erreichbar → wie unbestätigt (zweimal = Mail)
+                print(f"::warning::Wechselrichter AN fehlgeschlagen: {e}")
+                protokolliere("WR_AN", LOG.get("soc"), f"TOU aus → unbestätigt ({e})")
+                ok = False
+            if not ok:
                 zuvor = any(e["ereignis"] == "WR_AN" and "unbestätigt" in e["info"]
                             and timedelta(minutes=1) < now - datetime.strptime(e["zeit"], "%Y-%m-%d %H:%M")
                             <= timedelta(minutes=75) for e in lies_ereignisse())

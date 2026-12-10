@@ -140,7 +140,7 @@ Im Winter steht der Akku morgens oft leer an der Entladegrenze – er kann dann 
   ```
   (Minuten 0, 30, 45, Stunden 8–15, Jan/Feb/Nov/Dez – die :15 macht der Hauptjob, so laufen nie zwei Jobs gleichzeitig). Reaktionszeit dann ≤ ca. 20 Min. (15 Min. Takt + bis 5 Min. Datenverzug des Loggers).
 
-## Wechselrichter nachts aus (Dezember–Januar, vorbereitet)
+## Wechselrichter nachts aus (Dezember–Januar, aktiv seit 10.12.2026)
 
 Der Speicher-Wechselrichter (RAI) schaltet nur den Akku parallel zum Netz auf – die PV-Module hängen an eigenen Mikrowechselrichtern. Im Dezember und Januar kann er deshalb zusammen mit dem TOU-Schlaf **ausgeschaltet** werden: keine Netzaufschaltung, der Akku wird weder geladen noch entladen. Wechselrichter und Datenlogger bleiben versorgt, die Messwerte (Netz, SOC) laufen weiter. Das spart rund 15 W.
 
@@ -156,13 +156,15 @@ Der Speicher-Wechselrichter (RAI) schaltet nur den Akku parallel zum Netz auf �
   |---|---|
   | `SOLIS_WEB_USER` | SolisCloud-Login (E-Mail) |
   | `SOLIS_WEB_PASS` | SolisCloud-Passwort |
+  | `SOLIS_WEB_SIGN_SECRET` | Schlüssel der internen Web-Signatur (`WEB 2424:…`) – kein persönliches Geheimnis, gehört aber nicht in den Code (Name `WEB_SIGN_SECRET` geht auch) |
   | `SOLIS_WEB_DEVICE_ID` | *optional* – interne Geräte-ID der Weboberfläche (weder Seriennummer noch Plant-ID). Ohne sie sucht das Skript sie nach dem Login selbst über `SOLIS_INVERTER_SN`. Zu finden in der Adresszeile unter Wechselrichter → Fernsteuerung (`…remoteControl?id=…`). |
 
-- **Einschalten der Automatik** (`WR_AUS_AKTIV = True`) erst nach einem Test von Hand:
+- **Automatik** (`WR_AUS_AKTIV = True`, seit 10.12.2026 an) – vorher von Hand getestet:
   1. `wr-status` – zeigt den Weg und den aktuellen Zustand (bei `api` zusätzlich, ob CID 52/54 „erlaubt“ sind).
   2. `wr-aus` – in der App prüfen, ob der Wechselrichter vom Netz geht; `wr-status` zeigt „aus“.
   3. `wr-an` – wieder einschalten, `wr-status` zeigt „an“.
   4. Relais im Wechselrichter einmal mit eigenen Augen prüfen, dann `WR_AUS_AKTIV = True`.
+- **Fehler:** Klappt das Ausschalten nicht (Cloud/Web nicht erreichbar), versucht es der nächste Lauf erneut – nur Warnung. Klappt das Einschalten zweimal hintereinander nicht, kommt eine Fehlermail.
 
 ## Entladegrenze im Winter
 
