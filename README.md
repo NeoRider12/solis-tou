@@ -156,7 +156,7 @@ Der Speicher-Wechselrichter (RAI) schaltet nur den Akku parallel zum Netz auf �
   |---|---|
   | `SOLIS_WEB_USER` | SolisCloud-Login (E-Mail) |
   | `SOLIS_WEB_PASS` | SolisCloud-Passwort |
-  | `SOLIS_WEB_SIGN_SECRET` | Schlüssel der internen Web-Signatur (`WEB 2424:…`) – kein persönliches Geheimnis, gehört aber nicht in den Code (Name `WEB_SIGN_SECRET` geht auch) |
+  | `WEB_SIGN_SECRET` | Schlüssel der internen Web-Signatur (`WEB 2424:…`) – kein persönliches Geheimnis, gehört aber nicht in den Code |
   | `SOLIS_WEB_DEVICE_ID` | *optional* – interne Geräte-ID der Weboberfläche (weder Seriennummer noch Plant-ID). Ohne sie sucht das Skript sie nach dem Login selbst über `SOLIS_INVERTER_SN`. Zu finden in der Adresszeile unter Wechselrichter → Fernsteuerung (`…remoteControl?id=…`). |
 
 - **Automatik** (`WR_AUS_AKTIV = True`, seit 10.12.2026 an) – vorher von Hand getestet:
@@ -164,6 +164,7 @@ Der Speicher-Wechselrichter (RAI) schaltet nur den Akku parallel zum Netz auf �
   2. `wr-aus` – in der App prüfen, ob der Wechselrichter vom Netz geht; `wr-status` zeigt „aus“.
   3. `wr-an` – wieder einschalten, `wr-status` zeigt „an“.
   4. Relais im Wechselrichter einmal mit eigenen Augen prüfen, dann `WR_AUS_AKTIV = True`.
+- **SOC-Sicherung:** Bei SOC ≤ 7 % (Force-Charge-SOC 5 % + 2, `WR_SOC_SICHERUNG`) wird der Wechselrichter eingeschaltet bzw. nicht mehr ausgeschaltet, damit die Zwangsladung bei 4 % notfalls greifen kann (Warnung im Protokoll).
 - **Fehler:** Klappt das Ausschalten nicht (Cloud/Web nicht erreichbar), versucht es der nächste Lauf erneut – nur Warnung. Klappt das Einschalten zweimal hintereinander nicht, kommt eine Fehlermail.
 
 ## Entladegrenze im Winter

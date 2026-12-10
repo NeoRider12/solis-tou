@@ -47,7 +47,7 @@ Exit-Code 1 bei Fehlern → GitHub markiert den Lauf rot und schickt eine E-Mail
 Benötigt: pip install requests
 Umgebungsvariablen: SOLIS_KEY_ID, SOLIS_KEY_SECRET, SOLIS_INVERTER_SN
   Nur für WR_WEG = "web" (Ein/Aus über die Weboberfläche):
-  SOLIS_WEB_USER, SOLIS_WEB_PASS, SOLIS_WEB_SIGN_SECRET (optional SOLIS_WEB_DEVICE_ID)
+  SOLIS_WEB_USER, SOLIS_WEB_PASS, WEB_SIGN_SECRET (optional SOLIS_WEB_DEVICE_ID)
 """
 
 import argparse
@@ -128,6 +128,8 @@ ODSOC_NORMAL = 15         # Overdischarge-SOC außerhalb des Winters (bewusst = 
 WR_AUS_AKTIV = True           # aktiv seit 10.12.2026 (wr-aus / wr-an per Web von Hand getestet).
                               # Mit WR_WEG = "api" ginge es erst nach Freigabe von CID 52/54.
 WR_AUS_MONATE = {12, 1}
+WR_SOC_SICHERUNG = 7          # SOC <= Force-Charge-SOC (5 %) + 2 → Wechselrichter AN und nicht mehr
+                              # AUS, damit die Zwangsladung (bei 4 %) notfalls greifen kann
 CID_WR_AN, CID_WR_AUS = 52, 54     # Solis-API für Hybrid-/Speicher-Wechselrichter
 WR_WERT_AN, WR_WERT_AUS = "190", "222"
 WR_KANDIDATEN = (52, 54)           # werden von "wr-status" einzeln gelesen (48/53 kennt der RAI nicht)
@@ -184,7 +186,7 @@ WEB_BASE = "https://www.soliscloud.com"
 WEB_USER = os.environ.get("SOLIS_WEB_USER", "")
 WEB_PASS = os.environ.get("SOLIS_WEB_PASS", "")
 WEB_DEVICE_ID = os.environ.get("SOLIS_WEB_DEVICE_ID", "")
-WEB_SIGN_SECRET = os.environ.get("SOLIS_WEB_SIGN_SECRET", "")   # interne Signatur der Weboberfläche
+WEB_SIGN_SECRET = os.environ.get("WEB_SIGN_SECRET", "")   # interne Signatur der Weboberfläche
 
 CID_STORAGE_MODE = 636       # Bitfeld Speichermodus (≙ Modbus 43110)
 CID_CHARGE_DISCHARGE = 103   # Lade-/Entladezeiten und -ströme (3 Slots)
@@ -987,7 +989,7 @@ WEB_VERSION = "5.3.142"
 WEB_TIMEOUT = 20
 # Von der SolisCloud-Weboberfläche verwendete interne Request-Signatur ("WEB 2424:…").
 # Das ist NICHT SOLIS_KEY_SECRET / die offizielle API-Signatur. Der Schlüssel dazu steht im
-# Secret SOLIS_WEB_SIGN_SECRET (oben eingelesen), nicht im Code.
+# Secret WEB_SIGN_SECRET (oben eingelesen), nicht im Code.
 WEB_SIGN_KEY_ID = "2424"
 
 
@@ -996,7 +998,7 @@ class WebSitzung:
 
     def __init__(self) -> None:
         if not (WEB_USER and WEB_PASS and WEB_SIGN_SECRET):
-            raise Fehler("Fehlt: SOLIS_WEB_USER, SOLIS_WEB_PASS oder SOLIS_WEB_SIGN_SECRET")
+            raise Fehler("Fehlt: SOLIS_WEB_USER, SOLIS_WEB_PASS oder WEB_SIGN_SECRET")
         self.s = requests.Session()
         self.geraet = WEB_DEVICE_ID   # leer = nach dem Login über die Seriennummer nachschlagen
         self.client_id = secrets.token_hex(32)   # wie die Browser-Geräte-Kennung, pro Lauf neu
@@ -1443,11 +1445,17 @@ def _ablauf(a, now: datetime) -> int:
 def wr_automatik(now: datetime, tou_nach_lauf: bool) -> int:
     """1. TOU aus, aber Wechselrichter laut Protokoll aus → einschalten (zweimal gescheitert = Mail).
        2. Dez–Jan: TOU an und Wechselrichter an → ausschalten, höchstens ein Versuch pro Nacht.
+       SOC-Sicherung: SOC <= WR_SOC_SICHERUNG → einschalten bzw. nicht ausschalten (Zwangsladung).
        Rückgabe: Exit-Code (1 = Fehler + E-Mail)."""
     rc = 0
+    soc = LOG.get("soc")
+    sicherung = soc is not None and soc <= WR_SOC_SICHERUNG
     try:
-        if not tou_nach_lauf and wr_aus_laut_protokoll():
-            LOG["wr_grund"] = "TOU aus → "
+        if (not tou_nach_lauf or sicherung) and wr_aus_laut_protokoll():
+            LOG["wr_grund"] = "TOU aus → " if not tou_nach_lauf else f"SOC {soc:.0f} % → "
+            if tou_nach_lauf:
+                print(f"::warning::SOC-Sicherung: SOC {soc:.0f} % <= {WR_SOC_SICHERUNG} % → Wechselrichter AN "
+                      "(Zwangsladung möglich)")
             try:
                 ok = wr_schalten(True, False)
             except Fehler as e:   # Cloud/Web nicht erreichbar → wie unbestätigt (zweimal = Mail)
@@ -1462,7 +1470,7 @@ def wr_automatik(now: datetime, tou_nach_lauf: bool) -> int:
                     print("FEHLER: Wechselrichter zweimal nicht eingeschaltet – bitte in der App prüfen!")
                     protokolliere("FEHLER", None, "Wechselrichter zweimal nicht eingeschaltet")
                     rc = 1
-        elif (tou_nach_lauf and now.month in WR_AUS_MONATE and not wr_aus_laut_protokoll()
+        elif (tou_nach_lauf and now.month in WR_AUS_MONATE and not sicherung and not wr_aus_laut_protokoll()
               and not any(e["nacht"] == nacht_datum(now).isoformat() and e["ereignis"] == "WR_AUS"
                           for e in lies_ereignisse())):
             LOG["wr_grund"] = "TOU an → "
