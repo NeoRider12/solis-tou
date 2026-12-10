@@ -69,6 +69,9 @@ jobs:
           SOLIS_KEY_ID: ${{ secrets.SOLIS_KEY_ID }}
           SOLIS_KEY_SECRET: ${{ secrets.SOLIS_KEY_SECRET }}
           SOLIS_INVERTER_SN: ${{ secrets.SOLIS_INVERTER_SN }}
+          SOLIS_WEB_USER: ${{ secrets.SOLIS_WEB_USER }}        # nur für WR_WEG = "web"
+          SOLIS_WEB_PASS: ${{ secrets.SOLIS_WEB_PASS }}
+          SOLIS_WEB_DEVICE_ID: ${{ secrets.SOLIS_WEB_DEVICE_ID }}  # optional
           TZ: Europe/Berlin       # Skript rechnet in deutscher Ortszeit (inkl. Sommerzeit)
           PROTOKOLL_DIR: ${{ steps.prot.outcome == 'success' && 'protokoll-repo' || '' }}
           # "extern" (cron-job.org): immer "auto", scharf und still; sonst: Auswahl aus dem Formular
