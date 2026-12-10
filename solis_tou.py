@@ -985,6 +985,10 @@ WEB_ONOFF_CID = "5162"      # Kind-Knoten mit dem aktuellen Wert (Feld currentVa
 WEB_WERT_AN, WEB_WERT_AUS = "190", "222"
 WEB_VERSION = "5.3.142"
 WEB_TIMEOUT = 20
+# Von der SolisCloud-Weboberfläche verwendete interne Request-Signatur.
+# Das ist NICHT SOLIS_KEY_SECRET / die offizielle API-Signatur.
+WEB_SIGN_KEY_ID = "2424"
+WEB_SIGN_SECRET = "5704383536604a8bb94c83ebc059aa8c"
 
 
 class WebSitzung:
@@ -998,16 +1002,31 @@ class WebSitzung:
         self.client_id = secrets.token_hex(32)   # wie die Browser-Geräte-Kennung, pro Lauf neu
         self.angemeldet = False
 
-    def _headers(self, body: str) -> dict:
+    def _headers(self, body: str, pfad: str) -> dict:
+        """Erzeugt die von der Weboberfläche erwartete WEB-HMAC-SHA1-Signatur.
+
+        Solis erwartet hier ausdrücklich den Präfix WEB 2424 (nicht die offizielle
+        API-Signatur `API <KeyID>:...`). Signiert wird der Pfad OHNE `/api` und
+        als Content-Type im Signaturtext nur `application/json`.
+        """
+        content_md5 = base64.b64encode(hashlib.md5(body.encode("utf-8")).digest()).decode("ascii")
+        zeit = formatdate(usegmt=True)
+        sign_pfad = pfad[4:] if pfad.startswith("/api/") else pfad
+        sign_text = f"POST\n{content_md5}\napplication/json\n{zeit}\n{sign_pfad}"
+        signatur = base64.b64encode(
+            hmac.new(WEB_SIGN_SECRET.encode("ascii"), sign_text.encode("utf-8"), hashlib.sha1).digest()
+        ).decode("ascii")
         return {
-            "Content-MD5": base64.b64encode(hashlib.md5(body.encode()).digest()).decode(),
+            "Authorization": f"WEB {WEB_SIGN_KEY_ID}:{signatur}",
+            "Content-MD5": content_md5,
             "Content-Type": "application/json;charset=UTF-8",
-            "language": "2",
-            "platform": "Web",
-            "time": formatdate(usegmt=True),
-            "version": WEB_VERSION,
-            "x-cloud-platform": "GLY",
-            "x-theme": "light",
+            "Accept": "application/json, text/plain, */*",
+            "Language": "2",
+            "Platform": "Web",
+            "Time": zeit,
+            "Version": WEB_VERSION,
+            "X-Cloud-Platform": "GLY",
+            "X-Theme": "light",
             "device-id": self.client_id,
         }
 
@@ -1015,8 +1034,8 @@ class WebSitzung:
         if restzeit() < 6:
             raise Fehler("Zeitbudget vor Web-Aufruf erschöpft")
         voll = {**payload, "localTime": int(time.time() * 1000), "localTimeZone": 1, "language": "2"}
-        body = json.dumps(voll, separators=(",", ":"))
-        r = self.s.post(WEB_BASE + pfad, data=body, headers=self._headers(body),
+        body = json.dumps(voll, separators=(",", ":"), ensure_ascii=False)
+        r = self.s.post(WEB_BASE + pfad, data=body, headers=self._headers(body, pfad),
                         timeout=min(WEB_TIMEOUT, max(4, restzeit())))
         r.raise_for_status()
         js = r.json()
