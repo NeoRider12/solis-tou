@@ -380,6 +380,29 @@ def werte_nacht_aus(d: date, evs: list[dict], vorbei: bool = True) -> dict:
     }
 
 
+def _buendeln(hinweise: list[str]) -> list[str]:
+    """Gleiche Hinweise einer Nacht zusammenfassen: '11:01, 11:31 Warnung: …' statt jede Zeile
+    einzeln. Ein Fehler "(zweimal in Folge)" bekommt statt des Zusatzes beide Zeiten (die der
+    vorausgehenden gleichen Warnung wandert mit). Reihenfolge nach dem ersten Auftreten."""
+    zweimal = " (zweimal in Folge)"
+    gruppen: dict[str, list[tuple[int, str]]] = {}
+    for i, h in enumerate(hinweise):
+        if not (len(h) > 6 and h[2] == ":" and h[:2].isdigit() and h[3:5].isdigit() and h[5] == " "):
+            gruppen.setdefault(h, []).append((i, ""))
+            continue
+        zeit, text = h[:5], h[6:]
+        if text.startswith("Fehler: ") and zweimal in text:
+            text = text.replace(zweimal, "")
+            warnung = "Warnung: " + text[len("Fehler: "):]
+            if gruppen.get(warnung):
+                gruppen.setdefault(text, []).append(gruppen[warnung].pop())
+                if not gruppen[warnung]:
+                    del gruppen[warnung]
+        gruppen.setdefault(text, []).append((i, zeit))
+    zeilen = sorted(gruppen.items(), key=lambda g: min(i for i, _ in g[1]))
+    return [f"{', '.join(z for _, z in sorted(e))} {text}" if e[0][1] else text for text, e in zeilen]
+
+
 def _markierung(n: dict) -> str:
     """✓ = von der Sonne geweckt ohne Probleme; nichts = nur durchgeschlafen (Winterschlaf);
     ⚠ = sonstige Hinweise (Fehler, Warnungen, Ladeslot …)."""
@@ -447,7 +470,7 @@ def erzeuge_markdown() -> str:
         else:
             im_zeitraum.append(n)
             if n["hinweise"]:
-                hinweis_zeilen.append(f"- **{tag}** " + "; ".join(n["hinweise"]))
+                hinweis_zeilen.append(f"- **{tag}** " + "; ".join(_buendeln(n["hinweise"])))
             zeilen.append("| " + " | ".join([
                 tag,
                 # Ein- und Ausschaltzeit mit geschütztem Bindestrich (U+2011) → kein Zeilenumbruch
