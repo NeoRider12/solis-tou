@@ -1399,7 +1399,6 @@ def _ablauf(a, now: datetime) -> int:
                               f"{CLOUD_PREFIX}: SOC nicht lesbar" + (" (zweimal in Folge)" if soc_folgefehler else ""))
     LOG["soc"] = soc
     LOG["netz"] = None
-    netz_folgefehler = False
     if winterschlaf(now) and tou_an:
         try:
             netz, alter = read_netz()
@@ -1418,10 +1417,9 @@ def _ablauf(a, now: datetime) -> int:
         except Fehler as e:
             print(f"::warning::Netzwert nicht lesbar: {e}")
             if a.command == "auto":
-                netz_folgefehler = aussetzer_kurz_zuvor(now)
-                protokolliere("FEHLER" if netz_folgefehler else "WARNUNG", None,
-                              f"{CLOUD_PREFIX}: Netzwert nicht lesbar" + (" (zweimal in Folge)" if netz_folgefehler else "")
-                              + f" – {str(e)[:90]}")
+                # Nie Fehler/Mail: TOU bleibt an (sicherer Zustand), das Wecken verzögert sich nur.
+                # Eigener Text ohne CLOUD_PREFIX → zählt nicht in die Aussetzer-Kette der übrigen Abfragen.
+                protokolliere("WARNUNG", None, f"Netzwert nicht lesbar – {str(e)[:90]}")
     if morgen_eintrag:
         protokolliere("MORGEN", soc, f"TOU war {'an' if tou_an else 'aus'}")
 
@@ -1454,7 +1452,7 @@ def _ablauf(a, now: datetime) -> int:
             print(f"Lade-/Entladezeiten nicht lesbar: {e}")
         return 0
 
-    rc = 1 if netz_folgefehler else 0
+    rc = 0
     if soll is not None:
         if soll is False and winterschlaf(now) and a.command == "auto":
             protokolliere("WECKEN", LOG["soc"], f"Einspeisung {LOG['netz']:.0f} W")
