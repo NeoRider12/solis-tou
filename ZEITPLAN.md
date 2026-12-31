@@ -10,11 +10,13 @@ Was ein Lauf tut, hängt vom **Abendbeginn** des Monats ab (siehe `MONATSPLAN` i
 | ab Abendbeginn (z. B. Dez 16:15, Juni 21:15) | Prüfung → ggf. **EIN** |
 | stündlich bis 05:15 | Prüfung → ggf. EIN |
 | 06:15 | letzte Prüfung → ggf. EIN |
-| 07:15 | **AUS** + Ladeslot-Abgleich |
+| 07:15 | **AUS** + Abgleich Ladeslot, Entladegrenze, Zwangslade-SOC (10:15 Reserve) |
 | 08:15, 09:15 | Aus-Sicherung |
 | 10:15 | letzte Aus-Sicherung, **Fehler-Mail, falls TOU noch AN** |
 
 **November–Februar (Winterschlaf):** Ab 07:15 wird TOU **nicht** automatisch ausgeschaltet. Hat der Akku geschlafen, prüft jeder Lauf (07:15, dann alle 15 Min. 8:00–15:45) die Einspeisung am Smart-Meter: ≥ 50 W → **AUS** (Akku geweckt), sonst schläft er weiter. Keine Fehler-Mail „10:15 noch AN“.
+
+**Dezember–Januar (Wechselrichter nachts aus):** Abends bzw. nachts geht der Wechselrichter mit TOU an **aus** (auch wenn TOU schon an war), mit TOU aus (Wecken) wieder **an**. War er 7 Nächte am Stück aus, schaltet ihn der Lauf um 07:15 **an** bis zum Abend (Zwangsladung möglich). Am 01.02. morgens geht er ebenfalls an.
 
 ## Wann der Ladeslot neu geschrieben wird
 

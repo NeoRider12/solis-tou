@@ -12,19 +12,23 @@ Im Wechselrichter ist ein **Ladeslot mit 0,1 A** eingestellt. Ist TOU an, lädt 
 
 **Monatsplan** (`MONATSPLAN` im Skript): Der Abendbeginn ist Sonnenuntergang −1 Std., jeweils der späteste Wert des Monats, auf die volle Stunde aufgerundet, plus 15 Minuten passend zum Lauftakt. So beginnt der Akkuschlaf nie, solange die Sonne noch laden könnte – **die Sonne hat Vorrang**. Berechnet für Norddeutschland (ca. 52° N), für andere Orte anpassen.
 
-| Monat | Abendbeginn = Start Ladeslot 1 |
-|---|---|
-| Januar | 17:15 |
-| Februar | 18:15 |
-| März | 18:15, ab Sommerzeit 19:15 |
-| April | 20:15 |
-| Mai–August | 21:15 |
-| September | 20:15 |
-| Oktober | 19:15, ab Winterzeit 17:15 |
-| November | 17:15 |
-| Dezember | 16:15 |
+| Monat | Abend | SOC ≤ | ODSOC | FSOC |
+|---|---|---|---|---|
+| Jan | 17:15 | 40 % | 40 % | 20 % |
+| Feb | 18:15 | 30 % | 30 % | 11 % |
+| Mär | 18:15 (SZ 19:15) | 15 % | 15 % | 11 % |
+| Apr | 20:15 | 15 % | 15 % | 11 % |
+| Mai–Aug | 21:15 | 15 % | 15 % | 11 % |
+| Sep | 20:15 | 15 % | 15 % | 11 % |
+| Okt | 19:15 (WZ 17:15) | 15 % | 15 % | 11 % |
+| Nov | 17:15 | 30 % | 30 % | 11 % |
+| Dez | 16:15 | 40 % | 40 % | 20 % |
 
-TOU an bei **SOC ≤ 40 % im Dezember und Januar**, **≤ 30 % im November und Februar**, sonst **≤ 15 %** (je Monat änderbar, kostet keine Schreibvorgänge). Die **Entladegrenze** zieht mit (40 / 30 / 15 %), der **Zwangslade-SOC** liegt im Dezember und Januar bei 20 %, sonst bei 11 %, siehe *Entladegrenze im Winter*. Ladeslot 1 läuft vom Abendbeginn bis **07:15** mit **0,1 A** – Beginn und Ende liegen genau auf den Startzeiten bei cron-job.org (Minute 15, `SLOT_MINUTE`). TOU aus ab 07:15, Aus-Sicherungen bis 10 Uhr. **Ausnahme November–Februar:** Winterschlaf, siehe unten.
+- **Abend** = Abendbeginn = Start Ladeslot 1 (SZ = solange Sommerzeit gilt, WZ = ab Winterzeit).
+- **SOC ≤** = TOU an, sobald der SOC darunter fällt (gilt nur im Skript, kostet keine Schreibvorgänge).
+- **ODSOC** = Entladegrenze (Overdischarge-SOC), bewusst gleich der Schwelle. **FSOC** = Zwangslade-SOC (Force-Charge-SOC), immer unter ODSOC. Beide schreibt das Skript in den Wechselrichter, siehe *Entladegrenze und Zwangslade-SOC*.
+
+Ladeslot 1 läuft vom Abendbeginn bis **07:15** mit **0,1 A** – Beginn und Ende liegen genau auf den Startzeiten bei cron-job.org (Minute 15, `SLOT_MINUTE`). TOU aus ab 07:15, Aus-Sicherungen bis 10 Uhr. **Ausnahme November–Februar:** Winterschlaf, siehe unten.
 
 - In der Prüfphase wird **nur eingeschaltet, nie ausgeschaltet**.
 - **Ladeslot nachführen:** Morgens prüft das Skript, ob Ladeslot 1 zur kommenden Nacht passt, und setzt ihn bei Bedarf neu – nur bei einem neuen Abendbeginn und bei der Zeitumstellung, also ca. 8× im Jahr. Die SOC-Schwelle wird nie geschrieben, sie gilt nur im Skript. Entladezeiten und die Slots 2 und 3 bleiben unverändert.
@@ -44,7 +48,7 @@ Zugangsdaten stehen nie im Code, sondern nur in den **Secrets** dieses Repos. Se
 
 | Datei | Zweck |
 |---|---|
-| `solis_tou.py` | Das Skript (status / auto / on / off / ladeslot / grenzen / pv / wr-status / wr-aus / wr-an / protokoll) |
+| `solis_tou.py` | Das Skript (status / auto / on / off / ladeslot / grenzen / pv / akku / wr-status / wr-aus / wr-an / protokoll) |
 | `requirements.txt` | Python-Abhängigkeit (`requests`) |
 | `.github/workflows/solis-tou.yml` | externer Start (cron-job.org), manueller Start, Protokoll-Speicherung |
 | `ZEITPLAN.md` | Tabelle aller Läufe und Schaltzeiten |
@@ -144,7 +148,7 @@ Im Winter steht der Akku morgens oft leer an der Entladegrenze – er kann dann 
 
 Der Speicher-Wechselrichter (RAI) schaltet nur den Akku parallel zum Netz auf – die PV-Module hängen an eigenen Mikrowechselrichtern. Im Dezember und Januar kann er deshalb zusammen mit dem TOU-Schlaf **ausgeschaltet** werden: keine Netzaufschaltung, der Akku wird weder geladen noch entladen. Wechselrichter und Datenlogger bleiben versorgt, die Messwerte (Netz, SOC) laufen weiter. Das spart rund 15 W.
 
-- **Aus:** Sobald TOU an ist (Dezember, Januar), höchstens ein Versuch pro Nacht.
+- **Aus:** Abends bzw. nachts, sobald TOU an ist (Dezember, Januar) – auch wenn TOU schon vorher an war. Höchstens ein Versuch pro Nacht, tagsüber nie.
 - **An:** **Immer zusammen mit TOU aus** – also wenn die Sonne den Akku weckt (Einspeisung ≥ 50 W). Jeder Lauf prüft zusätzlich: TOU aus, aber Wechselrichter laut Protokoll noch aus → einschalten. Scheitert das zweimal in Folge: Fehler + E-Mail.
 - **Kein Wetterbericht nötig:** Kommt doch Sonne, wird er beim Wecken wieder eingeschaltet. An sonnigen Tagen kostet das nur eine (schonende) Relaisschaltung.
 - **Zwei Wege** (`WR_WEG` im Skript), beide schalten denselben Wert (Register 43007: 190 = an, 222 = aus):
@@ -168,18 +172,18 @@ Der Speicher-Wechselrichter (RAI) schaltet nur den Akku parallel zum Netz auf �
 - **`akku`** (nur lesen): zeigt alle Akku-/BMS-Felder aus `inverterDetail`, um Einzelmodul-Werte oder Lade-/Entladegrenzen zu finden.
 - **Fehler:** Klappt das Ausschalten nicht (Cloud/Web nicht erreichbar), versucht es der nächste Lauf erneut – nur Warnung. Klappt das Einschalten zweimal hintereinander nicht, kommt eine Fehlermail.
 
-## Entladegrenze im Winter
+## Entladegrenze und Zwangslade-SOC
 
 Im Winter reicht die Sonne selten, um die Akkus voll zu laden. Damit sie nicht wochenlang am unteren Rand hängen, setzt das Skript die **Entladegrenze** (Overdischarge-SOC, in der App unter *Battery settings*) im **November und Februar auf 30 %**, im **Dezember und Januar auf 40 %** und am 1. März zurück auf **15 %** (`ODSOC_NORMAL`). Der Wechselrichter entlädt den Akku dann nicht unter diese Grenze, und das Skript legt ihn bei SOC ≤ Grenze schlafen.
 
 Genauso gleicht es den **Zwangslade-SOC** (Force-Charge-SOC, **CID 160**) ab: im **Dezember und Januar 20 %**, sonst **11 %** (`FSOC_NORMAL`, je Monat `fsoc` im `MONATSPLAN`). Grund: In diesen Monaten ist der Wechselrichter oft tagelang aus, und ein kleineres Modul (US3000C neben 3× US5000) läuft schneller leer, als der Gesamt-SOC zeigt – mit 20 % bleibt genug Puffer bis zur Abschaltung des Moduls. Der Zwangslade-SOC muss immer unter der Entladegrenze liegen. Hinweis im Protokoll z. B. „Zwangsladung: 11 → 20 %, bestätigt“.
 
 - **Aus der Ferne schreibbar seit dem Firmware-Update** von Wechselrichter und Datenlogger (26.11.2026). Vorher meldeten App, Web und API beim Overdischarge-SOC „Datenlogger offline“. Mit `ODSOC_SCHREIBEN = False` würde das Skript nur prüfen und bei Abweichung täglich per Mail erinnern.
-- **Geprüft wird zusammen mit dem Ladeslot:** um **07:15** und **10:15** (Reserve), sonst nie. Weicht der Wert ab, schreibt das Skript den Planwert – auch nach einer Handänderung in der App (Hinweis im Protokoll, z. B. „Entladegrenze: 35 → 30 %, bestätigt“). **Dauerhaft ändern also im `MONATSPLAN`.**
-- **Schreibvorgänge:** 2 im Jahr (1. November, 1. März) plus Korrekturen.
+- **Geprüft wird zusammen mit dem Ladeslot:** um **07:15** und **10:15** (Reserve), sonst nie. Weicht der Wert ab, schreibt das Skript den Planwert – auch nach einer Handänderung in der App (Hinweis im Protokoll, z. B. „Entladegrenze: 35 → 30 %, bestätigt“ bzw. „Zwangsladung: 11 → 20 %, bestätigt“). **Dauerhaft ändern also im `MONATSPLAN`.**
+- **Schreibvorgänge:** Entladegrenze 4 im Jahr (1. November, 1. Dezember, 1. Februar, 1. März), Zwangslade-SOC 2 (1. Dezember, 1. Februar), plus Korrekturen.
 - **Kontrolle:** Nach dem Schreiben wird zweimal zurückgelesen (nach 15 und 30 s). Jeder Morgenlauf vergleicht den Wert mit dem Plan (nur lesen).
 - **Sperre:** Bleibt ein Schreibversuch unbestätigt (Cloud nimmt an, Wechselrichter übernimmt nicht – z. B. Datenlogger offline), gibt es **Fehler + E-Mail** und **höchstens einen Versuch pro Tag**; der nächste folgt am nächsten Morgen. Dasselbe gilt für den Ladeslot. Der manuelle Befehl `ladeslot` umgeht die Sperre.
-- **CID:** Beim RAI-3K-48ES-5G ist es **CID 158** (157 = Reserve-/Backup-SOC, 160 = Force-Charge-SOC). **Bei anderen Geräten** vorher prüfen:
+- **CID:** Beim RAI-3K-48ES-5G **158** = Entladegrenze (`ODSOC_CID`), **160** = Zwangslade-SOC (`FSOC_CID`), 157 = Reserve-/Backup-SOC (wird nicht geändert). **Bei anderen Geräten** vorher prüfen:
   1. *Run workflow* → `grenzen` starten. Das liest drei Kandidaten (CID 157, 158, 160) nur aus.
   2. Die Werte mit der Solis-App vergleichen: Welche CID zeigt den Overdischarge-SOC? (Sicherheitshalber den Wert in der App kurz testweise ändern und `grenzen` erneut starten.)
   3. Im Skript `ODSOC_CID` eintragen, `ODSOC_NORMAL` prüfen (Normalwert, hier 15 %) und `ODSOC_STEUERN = True`.
@@ -190,17 +194,21 @@ Genauso gleicht es den **Zwangslade-SOC** (Force-Charge-SOC, **CID 160**) ab: im
 
 ```python
 MONATSPLAN = {
-    1:  {"abend": 17, "soc": 30, "odsoc": 30},   # Nov–Feb 30/30, sonst 15/15
+    1:  {"abend": 17, "soc": 40, "odsoc": 40, "fsoc": 20},   # Dez/Jan 40/40/20, Nov/Feb 30/30
     # …
     3:  {"abend": 18, "abend_sz": 19, "soc": 15},   # abend_sz = solange Sommerzeit gilt
     # …
-    12: {"abend": 16, "soc": 15},
+    12: {"abend": 16, "soc": 40, "odsoc": 40, "fsoc": 20},
 }
 LADESTROM = "0.1"         # Ladestrom von Slot 1 in A
-ODSOC_STEUERN = True      # Entladegrenze prüfen/steuern (07:15 + 10:15)
+ODSOC_STEUERN = True      # Entladegrenze + Zwangslade-SOC prüfen/steuern (07:15 + 10:15)
 ODSOC_SCHREIBEN = True    # per API schreiben (seit Firmware-Update 26.11.2026 möglich)
 ODSOC_CID = 158           # CID des Overdischarge-SOC (RAI-3K-48ES-5G)
-ODSOC_NORMAL = 15         # Entladegrenze außerhalb des Winters
+ODSOC_NORMAL = 15         # Entladegrenze, wenn der Monat keine eigene hat
+FSOC_CID = 160            # CID des Force-Charge-SOC
+FSOC_NORMAL = 11          # Zwangslade-SOC, wenn der Monat keinen eigenen hat
+WR_AUS_AKTIV = True       # Wechselrichter Dez/Jan nachts aus
+WR_MAX_NAECHTE = 7        # spätestens danach morgens AN bis zum Abend
 PRUEF_ENDE = 6            # letzte Prüfung 06:00–06:59
 AUS_BEGINN = 7            # ab hier TOU aus
 LETZTE_AUS_SICHERUNG = 10
@@ -229,13 +237,14 @@ So funktioniert es:
 ## Sicherheit
 
 - Beim TOU-Schalten ändert das Skript nur Bit 1 im Speichermodus-Register (CID 636 ≙ Modbus 43110). Alle anderen Bits bleiben unverändert.
-- Beim Ladeslot ändert es nur Ladestrom und Ladezeit von Slot 1 (CID 103).
+- Beim Ladeslot ändert es nur Ladestrom und Ladezeit von Slot 1 (CID 103), bei den Grenzen nur Entladegrenze (CID 158) und Zwangslade-SOC (CID 160).
 - **Pro Lauf gibt es höchstens einen Schreibbefehl je Register.** Danach wird zurückgelesen. Ist der neue Wert nicht bestätigt, gibt es eine gelbe Warnung, und der nächste Lauf prüft erneut.
 - Der Ladestrom 0,1 A wird von der API als `0` gelesen, intern arbeitet der Wechselrichter aber mit 0,1 A. Beim morgendlichen Abgleich gilt deshalb ein gelesener Strom bis 0,1 A als passend; ein deutlich höherer Wert (z. B. 50 A) wird erkannt und auf 0,1 A korrigiert.
 - **Geduld bei Cloud-Störungen:** Jeder API-Aufruf wird bis zu dreimal versucht, mit 10 und 30 s Pause dazwischen. Die SolisCloud hat erfahrungsgemäß kurze Aussetzer, gehäuft um Mitternacht Pekinger Zeit (17:00 bzw. 18:00 bei uns) – deshalb starten die Läufe zur Minute 15.
 - **Fehler mit E-Mail** gibt es in diesen Fällen:
   - Die API lehnt einen Schreibbefehl ab.
-  - Die Cloud ist **zweimal in Folge** nicht erreichbar oder der SOC zweimal in Folge nicht lesbar.
+  - Die Cloud ist **zweimal in Folge** nicht erreichbar oder der SOC zweimal in Folge nicht lesbar (ein nicht lesbarer Netzwert gibt nur eine Warnung).
+  - Der Wechselrichter lässt sich zweimal in Folge nicht einschalten, oder eine Grenze bzw. der Ladeslot wird nicht übernommen.
   - Die letzte Aus-Sicherung am Vormittag findet TOU noch AN vor (oder kann es wegen der Cloud nicht prüfen, obwohl TOU nicht bestätigt aus ist).
 - **Eine Mail pro Störung:** Dauert eine Cloud-Störung länger, kommt nur beim zweiten Aussetzer in Folge eine Mail; weitere Aussetzer derselben Störung sind nur Warnungen. Nach einem erfolgreichen Lauf kann die nächste Störung wieder melden.
 - **Kein Alarm bei einzelnen Cloud-Aussetzern:** Ein einzelner gescheiterter Lauf ergibt nur eine gelbe Warnung und einen Hinweis im Protokoll – der nächste Lauf holt es nach. Ohne Protokoll-Repo wird jeder Aussetzer gemeldet (dann fehlt das Gedächtnis).
