@@ -1,261 +1,266 @@
-# Solis Time of Use – Akkus nachts schlafen legen
+# Solis Time of Use – putting the batteries to sleep at night
 
-Steuert den „Time of Use“-Schalter (TOU) eines Solis RAI-3K-48ES-5G über die SolisCloud-API. Das läuft ganzjährig per GitHub Actions, ohne eigene Hardware. Gestartet wird stündlich und pünktlich von [cron-job.org](https://cron-job.org).
+Controls the "Time of Use" switch (TOU) of a Solis RAI-3K-48ES-5G via the SolisCloud API. It runs all year round on GitHub Actions, with no hardware of your own. Runs are started hourly and on time by [cron-job.org](https://cron-job.org).
 
-> Privates Hobbyprojekt, ohne Gewähr. Es schreibt Einstellungen in deinen Wechselrichter. Nutzung auf eigenes Risiko (siehe `LICENSE`).
+> Private hobby project, no warranty. It writes settings to your inverter. Use at your own risk (see `LICENSE`).
 
-> **Getestet mit:** Solis RAI-3K-48ES-5G und 4× Pylontech US5000. Andere Modelle oder Firmware-Stände können die Register anders belegen – vor dem ersten scharfen Lauf unbedingt Schritt 6 der Einrichtung durchgehen.
+> **Tested with:** Solis RAI-3K-48ES-5G with 3× Pylontech US5000 + 1× US3000C. Other models or firmware versions may map the registers differently – be sure to go through step 6 of the setup before the first live run.
 
-## Prinzip
+> The script's log output and the protocol (`PROTOKOLL.md`) are in German.
 
-Im Wechselrichter ist ein **Ladeslot mit 0,1 A** eingestellt. Ist TOU an, lädt der Wechselrichter in dieser Zeit minimal, und die Pylontech-BMS gehen schlafen. Das Skript prüft ab dem **Abendbeginn** stündlich den SOC und schaltet TOU ein, sobald er unter die Schwelle des Monats fällt. Morgens um 07:15 schaltet es TOU wieder aus.
+## How it works
 
-**Monatsplan** (`MONATSPLAN` im Skript): Der Abendbeginn ist Sonnenuntergang −1 Std., jeweils der späteste Wert des Monats, auf die volle Stunde aufgerundet, plus 15 Minuten passend zum Lauftakt. So beginnt der Akkuschlaf nie, solange die Sonne noch laden könnte – **die Sonne hat Vorrang**. Berechnet für Norddeutschland (ca. 52° N), für andere Orte anpassen.
+Charge slot 1 in the inverter is set to **0.1 A**. While TOU is on, the inverter charges with this minimal current during the slot, and the Pylontech BMS go to sleep. From the **evening start** onwards, the script checks the SOC every hour and switches TOU on as soon as it drops below the month's threshold. At 07:15 in the morning it switches TOU off again.
 
-| Monat | Abend | SOC ≤ | ODSOC | FSOC |
-|---|---|---|---|---|
-| Jan | 17:15 | 40 % | 40 % | 20 % |
-| Feb | 18:15 | 30 % | 30 % | 11 % |
-| Mär | 18:15 (SZ 19:15) | 15 % | 15 % | 11 % |
-| Apr | 20:15 | 15 % | 15 % | 11 % |
-| Mai–Aug | 21:15 | 15 % | 15 % | 11 % |
-| Sep | 20:15 | 15 % | 15 % | 11 % |
-| Okt | 19:15 (WZ 17:15) | 15 % | 15 % | 11 % |
-| Nov | 17:15 | 30 % | 30 % | 11 % |
-| Dez | 16:15 | 40 % | 40 % | 20 % |
+**Monthly plan** (`MONATSPLAN` in the script): The evening start is sunset −1 h, using the latest value of the month, rounded up to the full hour, plus 15 minutes to match the run schedule. So the batteries never go to sleep while the sun could still charge them – **the sun has priority**. Calculated for northern Germany (approx. 52° N); adjust for other locations.
 
-- **Abend** = Abendbeginn = Start Ladeslot 1 (SZ = solange Sommerzeit gilt, WZ = ab Winterzeit).
-- **SOC ≤** = TOU an, sobald der SOC darunter fällt (gilt nur im Skript, kostet keine Schreibvorgänge).
-- **ODSOC** = Entladegrenze (Overdischarge-SOC), bewusst gleich der Schwelle. **FSOC** = Zwangslade-SOC (Force-Charge-SOC), immer unter ODSOC. Beide schreibt das Skript in den Wechselrichter, siehe *Entladegrenze und Zwangslade-SOC*.
+| Month | Evening | SOC ≤ | OSOC | FSOC | WR Switch? |
+|---|---|---|---|---|---|
+| Jan | 17:15 | 40 % | 40 % | 20 % | Yes |
+| Feb | 18:15 | 30 % | 30 % | 11 % | No |
+| Mar | 18:15 (DST 19:15) | 15 % | 15 % | 11 % | No |
+| Apr | 20:15 | 15 % | 15 % | 11 % | No |
+| May–Aug | 21:15 | 15 % | 15 % | 11 % | No |
+| Sep | 20:15 | 15 % | 15 % | 11 % | No |
+| Oct | 19:15 (std. 17:15) | 15 % | 15 % | 11 % | No |
+| Nov | 17:15 | 30 % | 30 % | 11 % | No |
+| Dec | 16:15 | 40 % | 40 % | 20 % | Yes |
 
-Ladeslot 1 läuft vom Abendbeginn bis **07:15** mit **0,1 A** – Beginn und Ende liegen genau auf den Startzeiten bei cron-job.org (Minute 15, `SLOT_MINUTE`). TOU aus ab 07:15, Aus-Sicherungen bis 10 Uhr. **Ausnahme November–Februar:** Winterschlaf, siehe unten.
+- **Evening** = evening start = start of charge slot 1 (DST = while daylight saving time applies, std. = from standard time on).
+- **SOC ≤** = TOU on as soon as the SOC drops to this value (only used inside the script, costs no write operations).
+- **OSOC** = overdischarge SOC (discharge limit), deliberately equal to the threshold. **FSOC** = force-charge SOC, always below OSOC. The script writes both to the inverter, see *Overdischarge and force-charge SOC*.
+- **WR Switch?** = inverter (WR, "Wechselrichter") off at night (with TOU on) and back on (with TOU off, or after 7 nights at the latest), see *Inverter off at night*.
 
-- In der Prüfphase wird **nur eingeschaltet, nie ausgeschaltet**.
-- **Ladeslot nachführen:** Morgens prüft das Skript, ob Ladeslot 1 zur kommenden Nacht passt, und setzt ihn bei Bedarf neu – nur bei einem neuen Abendbeginn und bei der Zeitumstellung, also ca. 8× im Jahr. Die SOC-Schwelle wird nie geschrieben, sie gilt nur im Skript. Entladezeiten und die Slots 2 und 3 bleiben unverändert.
-- **Zeitumstellung:** erkennt das Skript selbst. Der Wechselrichter muss sich ebenfalls umstellen (Solis-App: *Daylight Saving* automatisch), weil die Slot-Zeiten in seiner Uhrzeit gelten.
-- Eine Nacht zählt zum Tag, an dem sie beginnt. Die Nacht vom 31.01. auf den 01.02. gilt also noch als Januarnacht.
+Charge slot 1 runs from the evening start until **07:15** at **0.1 A** – start and end are exactly on the cron-job.org run times (minute 15, `SLOT_MINUTE`). TOU off from 07:15, off safeguards until 10:00. **Exception November–February:** winter sleep, see below.
 
-## Aufbau: öffentlich steuern, privat protokollieren
+- During the check phase TOU is **only switched on, never off**.
+- **Charge slot follow-up:** Every morning the script checks whether charge slot 1 matches the coming night and rewrites it if needed – only when the evening start changes and at the DST switch, i.e. about 8× a year. The SOC threshold is never written; it only exists in the script. Discharge times and slots 2 and 3 remain unchanged.
+- **DST switch:** detected by the script. The inverter has to switch too (Solis app: *Daylight Saving* automatic), because the slot times are in the inverter's clock.
+- A night belongs to the day it starts. The night from 31 Jan to 1 Feb therefore still counts as a January night.
 
-| Repository | Sichtbarkeit | Inhalt |
+## Structure: public control, private protocol
+
+| Repository | Visibility | Content |
 |---|---|---|
-| dieses Repo (z. B. `solis-tou`) | **öffentlich** | Skript + Workflow. Öffentliche Repos verbrauchen keine Actions-Minuten. |
-| `solis-protokoll` | **privat** | `protokoll/ereignisse.csv` und `PROTOKOLL.md`. Der Workflow schreibt dort hinein. |
+| this repo (e.g. `solis-tou`) | **public** | Script + workflow. Public repos don't use Actions minutes. |
+| `solis-protokoll` | **private** | `protokoll/ereignisse.csv` and `PROTOKOLL.md`. The workflow writes there. |
 
-Zugangsdaten stehen nie im Code, sondern nur in den **Secrets** dieses Repos. Secrets sind auch in öffentlichen Repos nicht einsehbar und werden in Logs automatisch als `***` ausgeblendet.
+Credentials are never in the code, only in this repo's **secrets**. Secrets cannot be viewed even in public repos and are automatically masked as `***` in logs.
 
-## Dateien
+## Files
 
-| Datei | Zweck |
+| File | Purpose |
 |---|---|
-| `solis_tou.py` | Das Skript (status / auto / on / off / ladeslot / grenzen / pv / akku / wr-status / wr-aus / wr-an / protokoll) |
-| `requirements.txt` | Python-Abhängigkeit (`requests`) |
-| `.github/workflows/solis-tou.yml` | externer Start (cron-job.org), manueller Start, Protokoll-Speicherung |
-| `ZEITPLAN.md` | Tabelle aller Läufe und Schaltzeiten |
+| `solis_tou.py` | The script (status / auto / on / off / ladeslot / grenzen / pv / akku / wr-status / wr-aus / wr-an / protokoll) |
+| `requirements.txt` | Python dependency (`requests`) |
+| `.github/workflows/solis-tou.yml` | external start (cron-job.org), manual start, saving the protocol |
+| `ZEITPLAN.md` | Table of all runs and switching times |
 
-## Einrichtung
+## Setup
 
-0. **SolisCloud-API beantragen:** In SolisCloud den API-Zugang anfordern (KeyID + KeySecret) und dabei ausdrücklich die **Steuerungsfreigabe (Device Control)** mit beantragen. Ohne sie kann das Skript nur lesen, jeder Schreibbefehl wird abgelehnt.
-1. **Privates Repo** `solis-protokoll` anlegen (darf leer sein oder die bisherigen Protokolldateien enthalten).
-2. **Fine-grained Token** erstellen: nur Zugriff auf `solis-protokoll`, Berechtigung *Contents: Read and write*.
-3. **Dieses Repo** öffentlich anlegen und den Ordnerinhalt hochladen (inkl. `.github/workflows/`).
-4. **Secrets** unter *Settings → Secrets and variables → Actions → New repository secret*:
+0. **Request the SolisCloud API:** Request API access in SolisCloud (KeyID + KeySecret) and explicitly ask for **device control** permission as well. Without it the script can only read; every write command is rejected.
+1. Create the **private repo** `solis-protokoll` (may be empty or contain existing protocol files).
+2. Create a **fine-grained token**: access to `solis-protokoll` only, permission *Contents: Read and write*.
+3. Create **this repo** as public and upload the folder contents (including `.github/workflows/`).
+4. **Secrets** under *Settings → Secrets and variables → Actions → New repository secret*:
 
-   | Secret | Inhalt |
+   | Secret | Content |
    |---|---|
-   | `SOLIS_KEY_ID` | API KeyID aus SolisCloud |
-   | `SOLIS_KEY_SECRET` | API KeySecret aus SolisCloud |
-   | `SOLIS_INVERTER_SN` | Seriennummer des Wechselrichters |
-   | `PROTOKOLL_TOKEN` | der Fine-grained Token aus Schritt 2 |
+   | `SOLIS_KEY_ID` | API KeyID from SolisCloud |
+   | `SOLIS_KEY_SECRET` | API KeySecret from SolisCloud |
+   | `SOLIS_INVERTER_SN` | serial number of the inverter |
+   | `PROTOKOLL_TOKEN` | the fine-grained token from step 2 |
 
-   Heißt das Protokoll-Repo anders, lege unter *Variables* die Variable `PROTOKOLL_REPO` an (z. B. `meinname/anderer-name`).
-5. **Manuell starten** unter *Actions → Solis Time of Use → Run workflow*:
-   - `status` zeigt Plan, Speichermodus, SOC, Ladeslots und die aktuelle Entscheidung.
-   - `auto` führt den normalen Lauf aus. Mit Dry-Run siehst du nur, was geschaltet würde.
-   - `on` / `off` schalten TOU sofort.
-   - `ladeslot` setzt Ladeslot 1 (und, falls aktiviert, die Entladegrenze) sofort auf den Plan von heute Abend.
-   - `grenzen` liest die SOC-Grenzen im Wechselrichter aus (nur lesen).
-   - `protokoll` erzeugt `PROTOKOLL.md` im privaten Repo neu und zeigt die Tabelle im Log an.
-6. **Erster Test und Ladeslot setzen:**
-   - `status` starten und prüfen: Der Speichermodus (CID 636) sollte **1** (TOU aus) bzw. **3** (TOU an) zeigen. Steht dort etwas anderes, ist dein Gerät anders belegt – dann **nicht** scharf schalten, sondern erst die Bits prüfen.
-   - `auto` mit Dry-Run starten und die Entscheidung im Log ansehen.
-   - Einmal `ladeslot` **ohne** Dry-Run starten. Damit steht Ladeslot 1 sicher auf **0,1 A** und der richtigen Zeit. Wichtig, falls dort vorher ein höherer Ladestrom eingestellt war: Sonst lädt der Wechselrichter nachts mit diesem Strom aus dem Netz, sobald TOU angeht.
-   - Danach in der Solis-App kontrollieren, dass Slot 1 wirklich 0,1 A zeigt (die API liest 0,1 A als `0`).
+   If the protocol repo has a different name, create the variable `PROTOKOLL_REPO` under *Variables* (e.g. `myname/other-name`).
+5. **Start manually** under *Actions → Solis Time of Use → Run workflow*:
+   - `status` shows the plan, storage mode, SOC, charge slots, limits and the current decision.
+   - `auto` performs the normal run. With dry run you only see what would be switched.
+   - `on` / `off` switch TOU immediately.
+   - `ladeslot` immediately sets charge slot 1 (and, if enabled, OSOC and FSOC) to tonight's plan.
+   - `grenzen` reads the SOC limits in the inverter (read only).
+   - `akku` shows all battery/BMS fields from `inverterDetail` (read only).
+   - `wr-status` / `wr-aus` / `wr-an` show / switch the inverter off / on (see *Inverter off at night*).
+   - `protokoll` regenerates `PROTOKOLL.md` in the private repo and shows the table in the log.
+6. **First test and setting the charge slot:**
+   - Run `status` and check: the storage mode (CID 636) should show **1** (TOU off) or **3** (TOU on). If it shows something else, your device is mapped differently – then **don't** go live, check the bits first.
+   - Run `auto` with dry run and look at the decision in the log.
+   - Run `ladeslot` once **without** dry run. This makes sure charge slot 1 is set to **0.1 A** and the right time. Important if a higher charge current was set there before: otherwise the inverter charges from the grid at night with that current as soon as TOU goes on.
+   - Then check in the Solis app that slot 1 really shows 0.1 A (the API reads 0.1 A as `0`).
 
-7. **cron-job.org einrichten** (nächster Abschnitt). Ohne diesen Schritt läuft nichts automatisch.
+7. **Set up cron-job.org** (next section). Without this step nothing runs automatically.
 
-**Zeitzone:** Das Skript rechnet mit deutscher Ortszeit (`TZ: Europe/Berlin` im Workflow), der cron-job.org-Job ebenfalls. Wer woanders wohnt, passt beides an.
+**Time zone:** The script works in German local time (`TZ: Europe/Berlin` in the workflow), and so does the cron-job.org job. If you live elsewhere, adjust both.
 
-## Stündlich starten mit cron-job.org
+## Hourly start with cron-job.org
 
-GitHubs eigener Zeitplan (`schedule`) startet nur „nach bestem Bemühen“: oft 30–60 Minuten zu spät, manchmal gar nicht. Deshalb gibt es hier keinen GitHub-Zeitplan. Stattdessen startet der kostenlose Dienst [cron-job.org](https://cron-job.org) den Workflow auf die Minute genau über die GitHub-API.
+GitHub's own schedule (`schedule`) only starts "on a best-effort basis": often 30–60 minutes late, sometimes not at all. That's why there is no GitHub schedule here. Instead, the free service [cron-job.org](https://cron-job.org) starts the workflow to the minute via the GitHub API.
 
-**1. Token für den Start erstellen** (GitHub → Settings → Developer settings → Fine-grained tokens):
-- *Repository access:* nur dieses Repo
-- *Permissions:* **Actions: Read and write** (sonst nichts)
-- Ablaufdatum notieren und rechtzeitig erneuern.
+**1. Create a token for starting runs** (GitHub → Settings → Developer settings → Fine-grained tokens):
+- *Repository access:* this repo only
+- *Permissions:* **Actions: Read and write** (nothing else)
+- Note the expiry date and renew in time.
 
-**2. Job bei cron-job.org anlegen:**
+**2. Create the job at cron-job.org:**
 
-| Feld | Wert |
+| Field | Value |
 |---|---|
-| URL | `https://api.github.com/repos/<dein-name>/<dieses-repo>/actions/workflows/solis-tou.yml/dispatches` |
-| Zeitplan | `15 * * * *` – stündlich zur Minute **15**, rund um die Uhr, jeden Tag |
-| Zeitzone | **Europe/Berlin** (dann gibt es kein Sommer-/Winterzeit-Problem) |
-| Methode (Erweitert) | **POST** |
-| Header | `Authorization: Bearer <Token>` · `Accept: application/vnd.github+json` · `X-GitHub-Api-Version: 2022-11-28` · `Content-Type: application/json` |
+| URL | `https://api.github.com/repos/<your-name>/<this-repo>/actions/workflows/solis-tou.yml/dispatches` |
+| Schedule | `15 * * * *` – hourly at minute **15**, around the clock, every day |
+| Time zone | **Europe/Berlin** (then there are no DST problems) |
+| Method (advanced) | **POST** |
+| Headers | `Authorization: Bearer <token>` · `Accept: application/vnd.github+json` · `X-GitHub-Api-Version: 2022-11-28` · `Content-Type: application/json` |
 | Body | `{"ref":"main","inputs":{"command":"extern"}}` |
-| Benachrichtigung | bei Fehlschlag per E-Mail |
+| Notification | by e-mail on failure |
 
-Für den Winterschlaf kommt ein **zweiter Job** dazu (siehe *Winterschlaf*).
+For the winter sleep a **second job** is added (see *Winter sleep*).
 
-Erfolgreich ist der Aufruf, wenn GitHub mit **204** antwortet. In der Liste der Läufe heißt er dann *„Extern (cron-job.org)“*, manuelle Läufe heißen *„Manuell: …“*. Rund um die Uhr, damit es tagsüber im Winter keine Lücke gibt; Läufe außerhalb der Prüfzeiten lesen nur und tun nichts. Wird ein Abendbeginn im `MONATSPLAN` geändert, muss am Job nichts angepasst werden.
+The call succeeded if GitHub answers with **204**. In the list of runs it is then called *"Extern (cron-job.org)"*; manual runs are called *"Manuell: …"*. Around the clock so that there's no gap during winter days; runs outside the check times only read and do nothing. If an evening start is changed in `MONATSPLAN`, nothing needs to be adjusted on the job.
 
-**Ohne Reserve:** Fällt cron-job.org aus, läuft nichts. Deshalb die Fehler-Benachrichtigung dort einschalten. Notfalls von Hand starten (*Run workflow* → `auto` ohne Dry-Run). Bleibt TOU morgens versehentlich an, passiert tagsüber nichts (siehe *Sicherheit*).
+**No backup:** If cron-job.org fails, nothing runs. So turn on the failure notification there. If necessary start manually (*Run workflow* → `auto` without dry run). If TOU accidentally stays on in the morning, nothing happens during the day (see *Safety*).
 
-**Was kann jemand mit diesem Token?** Nur Läufe dieses Repos starten, abbrechen, löschen und deren Logs lesen – keinen Code ändern, keine Secrets lesen. Starten kann er auch `on`/`off`/`ladeslot`/`grenzen`/`wr-aus`/`wr-an`, also nur die fest im Skript hinterlegten, sicheren Aktionen (schlimmstenfalls schlafen die Akkus eine Nacht nicht). Bei Verdacht: Token in GitHub löschen, neu erstellen, bei cron-job.org tauschen.
+**What can someone do with this token?** Only start, cancel and delete runs of this repo and read their logs – no code changes, no reading of secrets. They could also start `on`/`off`/`ladeslot`/`grenzen`/`wr-aus`/`wr-an`, i.e. only the safe actions hard-coded in the script (worst case the batteries don't sleep for a night). If in doubt: delete the token in GitHub, create a new one, replace it at cron-job.org.
 
-**Actions-Minuten:** Öffentlich kostenlos. Im privaten Repo ca. 24 Läufe/Tag (im Winter + 24 aus Job 2) ≈ 750–1.500 min/Monat (frei sind 2.000).
+**Actions minutes:** Free for public repos. In a private repo approx. 24 runs/day (in winter + 24 from job 2) ≈ 750–1,500 min/month (2,000 are free).
 
-## Was öffentlich sichtbar ist
+## What is publicly visible
 
-- **Liste der Läufe** (Uhrzeit, Dauer, grün/rot): für jeden sichtbar, nicht abschaltbar.
-- **Externe Läufe (cron-job.org) laufen im stillen Modus:** Das Log zeigt nur `Lauf OK`, eine Warnung oder einen Fehler – keine SOC-Werte, keinen Speichermodus, keine Ladeslots. Bei Warnung oder Fehler legt der Workflow das vollständige Log ins private Repo: `protokoll/letzter-problemlauf.txt`.
-- **Manuelle Läufe** (`status`, `on`, …) zeigen die volle Ausgabe. Danach bei Bedarf löschen: Lauf öffnen → „…“ → *Delete workflow run*.
-- **Zugangsdaten** erscheinen nie, sie werden immer als `***` ausgeblendet.
-- **Empfehlung:** *Settings → Actions → General → Artifact and log retention* auf **1 Tag** stellen.
-- **Aufräumen:** Der Lauf um 07:15 löscht einmal täglich alle Läufe, die älter als 30 Tage sind (`AUFBEWAHRUNG_TAGE` im Workflow, höchstens 100 pro Tag). Dafür hat der Workflow die Berechtigung `actions: write` – nur für die Läufe dieses Repos.
+- **List of runs** (time, duration, green/red): visible to everyone, cannot be turned off.
+- **External runs (cron-job.org) run in silent mode:** The log only shows `Lauf OK`, a warning or an error – no SOC values, no storage mode, no charge slots. On a warning or error, the workflow puts the full log into the private repo: `protokoll/letzter-problemlauf.txt`.
+- **Manual runs** (`status`, `on`, …) show the full output. Delete them afterwards if needed: open the run → "…" → *Delete workflow run*.
+- **Credentials** never appear; they are always masked as `***`.
+- **Recommendation:** set *Settings → Actions → General → Artifact and log retention* to **1 day**.
+- **Cleanup:** Once a day, the 07:15 run deletes all runs older than 30 days (`AUFBEWAHRUNG_TAGE` in the workflow, at most 100 per day). For this the workflow has the permission `actions: write` – only for this repo's runs.
 
-## Winterschlaf (November–Februar)
+## Winter sleep (November–February)
 
-Im Winter steht der Akku morgens oft leer an der Entladegrenze – er kann dann nichts liefern, wach kostet er nur Standby (ca. 30 W). Deshalb:
+In winter the batteries are often empty at the discharge limit in the morning – they can't deliver anything then, and awake they only cost standby (approx. 30 W). Therefore:
 
-- **Ladeslot 1 läuft ganztags** (`00:00-23:59`, 0,1 A). Geschrieben wird nur am 1. November und am 1. März zurück.
-- **Hat der Akku nachts geschlafen, bleibt TOU morgens an.** Jeder Lauf tagsüber liest den Smart-Meter (`psum`, positiv = Einspeisung):
-  - **Einspeisung ≥ 50 W** (`WECK_SCHWELLE_W`) → Sonne, Überschuss → **TOU aus, Akku wird geweckt** und lädt.
-  - Keine oder weniger Einspeisung (Schnee, Nebel, Dauerregen, Ofen/Trockner laufen) → Akku **schläft weiter** – er könnte ohnehin nichts laden.
-- Ein wacher Akku schluckt den Überschuss selbst, die Einspeisung geht dann gegen 0 – tagsüber wird er deshalb **nicht erneut** schlafen gelegt. Abends gilt wieder die normale SOC-Prüfung.
-- Schneetage: Der Akku schläft durch bis zur nächsten Sonne, auch über mehrere Tage (Protokoll: ↻).
-- **Sicherheit:** Netzwerte älter als 20 Minuten (`NETZ_MAX_ALTER_MIN`) gelten als unbekannt → Akku schläft weiter. Ist der Netzwert nicht lesbar, gibt es nur eine Warnung im Protokoll, keine Mail (TOU bleibt an, das Wecken verzögert sich nur). Wecken zweimal in Folge nicht bestätigt → Fehler + E-Mail. Die Aus-Sicherung „10 Uhr noch AN“ entfällt in diesen Monaten.
-- **Zweiter cron-job.org-Job** für schnelles Wecken (sonst bis zu 1 Std. Verzögerung): gleiche Einstellungen wie der Hauptjob (einfach klonen), Zeitplan
+- **Charge slot 1 runs all day** (`00:00-23:59`, 0.1 A). It is only written on 1 November and back on 1 March.
+- **If the batteries slept during the night, TOU stays on in the morning.** Every daytime run reads the smart meter (`psum`, positive = feed-in):
+  - **Feed-in ≥ 50 W** (`WECK_SCHWELLE_W`) → sun, surplus → **TOU off, batteries are woken up** and charge.
+  - No or less feed-in (snow, fog, constant rain, stove/dryer running) → batteries **keep sleeping** – they couldn't charge anyway.
+- Awake batteries absorb the surplus themselves, so feed-in drops towards 0 – that's why they are **not** put back to sleep during the day. In the evening the normal SOC check applies again.
+- Snow days: the batteries sleep until the next sun, even over several days (protocol: ↻).
+- **Safety:** Grid values older than 20 minutes (`NETZ_MAX_ALTER_MIN`) count as unknown → batteries keep sleeping. If the grid value can't be read, there is only a warning in the protocol, no e-mail (TOU stays on, waking up is only delayed). Wake-up not confirmed twice in a row → error + e-mail. The off safeguard "still ON at 10:00" does not apply in these months.
+- **Second cron-job.org job** for fast wake-up (otherwise up to 1 h delay): same settings as the main job (just clone it), schedule
 
   ```
   0,30,45 8-15 * 1,2,11,12 *
   ```
-  (Minuten 0, 30, 45, Stunden 8–15, Jan/Feb/Nov/Dez – die :15 macht der Hauptjob, so laufen nie zwei Jobs gleichzeitig). Reaktionszeit dann ≤ ca. 20 Min. (15 Min. Takt + bis 5 Min. Datenverzug des Loggers).
+  (minutes 0, 30, 45, hours 8–15, Jan/Feb/Nov/Dec – minute :15 is done by the main job, so two jobs never run at the same time). Reaction time then ≤ approx. 20 min (15 min interval + up to 5 min logger data delay).
 
-## Wechselrichter nachts aus (Dezember–Januar, aktiv seit 10.12.2026)
+## Inverter off at night (December–January, active since 10 Dec 2026)
 
-Der Speicher-Wechselrichter (RAI) schaltet nur den Akku parallel zum Netz auf – die PV-Module hängen an eigenen Mikrowechselrichtern. Im Dezember und Januar kann er deshalb zusammen mit dem TOU-Schlaf **ausgeschaltet** werden: keine Netzaufschaltung, der Akku wird weder geladen noch entladen. Wechselrichter und Datenlogger bleiben versorgt, die Messwerte (Netz, SOC) laufen weiter. Das spart rund 15 W.
+The storage inverter (RAI) only connects the batteries to the grid in parallel – the PV modules are on their own micro-inverters. In December and January it can therefore be **switched off** together with the TOU sleep: no grid connection, the batteries are neither charged nor discharged. Inverter and data logger stay powered, the measurements (grid, SOC) keep running. This saves about 15 W.
 
-- **Aus:** Abends bzw. nachts, sobald TOU an ist (Dezember, Januar) – auch wenn TOU schon vorher an war. Höchstens ein Versuch pro Nacht, tagsüber nie.
-- **An:** **Immer zusammen mit TOU aus** – also wenn die Sonne den Akku weckt (Einspeisung ≥ 50 W). Jeder Lauf prüft zusätzlich: TOU aus, aber Wechselrichter laut Protokoll noch aus → einschalten. Scheitert das zweimal in Folge: Fehler + E-Mail.
-- **Kein Wetterbericht nötig:** Kommt doch Sonne, wird er beim Wecken wieder eingeschaltet. An sonnigen Tagen kostet das nur eine (schonende) Relaisschaltung.
-- **Zwei Wege** (`WR_WEG` im Skript), beide schalten denselben Wert (Register 43007: 190 = an, 222 = aus):
-  - `"api"` – offizielle Cloud-API (CID **52**/**54**). Robust, braucht aber eine eigene Steuerfreigabe von Solis; ohne sie kommt Fehler B0610 „Access denied“.
-  - `"web"` – die SolisCloud-**Weboberfläche** wie ein Browser. Schaltet auch **ohne** diese Freigabe, ist aber ein inoffizieller, undokumentierter Weg und braucht das Konto-Passwort. Das Skript meldet sich **nur in Läufen an, die wirklich schalten** (Dez/Jan etwa zweimal am Tag), liest den Wert zurück und meldet sich sofort wieder ab. Alles Übrige (TOU, Ladeslot, Grenzen) bleibt bei der offiziellen API.
-- **Nur für `WR_WEG = "web"`** zusätzliche Secrets:
+- **Off:** In the evening or at night, as soon as TOU is on (December, January) – even if TOU was already on before. At most one attempt per night, never during the day.
+- **On:** **Always together with TOU off** – i.e. when the sun wakes the batteries (feed-in ≥ 50 W). Every run also checks: TOU off, but inverter still off according to the protocol → switch on. If that fails twice in a row: error + e-mail.
+- **No weather forecast needed:** If the sun does come out, it's switched back on at wake-up. On sunny days this only costs one (gentle) relay switch.
+- **Two ways** (`WR_WEG` in the script), both switch the same value (register 43007: 190 = on, 222 = off):
+  - `"api"` – official cloud API (CID **52**/**54**). Robust, but needs a separate control permission from Solis; without it you get error B0610 "Access denied".
+  - `"web"` – the SolisCloud **web interface**, like a browser. Switches even **without** this permission, but is an unofficial, undocumented way and needs the account password. The script **only logs in during runs that actually switch** (Dec/Jan about twice a day), reads the value back and logs out immediately. Everything else (TOU, charge slot, limits) stays on the official API.
+- **Only for `WR_WEG = "web"`**, additional secrets:
 
-  | Secret | Inhalt |
+  | Secret | Content |
   |---|---|
-  | `SOLIS_WEB_USER` | SolisCloud-Login (E-Mail) |
-  | `SOLIS_WEB_PASS` | SolisCloud-Passwort |
-  | `WEB_SIGN_SECRET` | Schlüssel der internen Web-Signatur (`WEB 2424:…`) – kein persönliches Geheimnis, gehört aber nicht in den Code |
-  | `SOLIS_WEB_DEVICE_ID` | *optional* – interne Geräte-ID der Weboberfläche (weder Seriennummer noch Plant-ID). Ohne sie sucht das Skript sie nach dem Login selbst über `SOLIS_INVERTER_SN`. Zu finden in der Adresszeile unter Wechselrichter → Fernsteuerung (`…remoteControl?id=…`). |
+  | `SOLIS_WEB_USER` | SolisCloud login (e-mail) |
+  | `SOLIS_WEB_PASS` | SolisCloud password |
+  | `WEB_SIGN_SECRET` | key of the internal web signature (`WEB 2424:…`) – not a personal secret, but doesn't belong in the code |
+  | `SOLIS_WEB_DEVICE_ID` | *optional* – internal device ID of the web interface (neither serial number nor plant ID). Without it, the script looks it up after login via `SOLIS_INVERTER_SN`. Can be found in the address bar under inverter → remote control (`…remoteControl?id=…`). |
 
-- **Automatik** (`WR_AUS_AKTIV = True`, seit 10.12.2026 an) – vorher von Hand getestet:
-  1. `wr-status` – zeigt den Weg und den aktuellen Zustand (bei `api` zusätzlich, ob CID 52/54 „erlaubt“ sind).
-  2. `wr-aus` – in der App prüfen, ob der Wechselrichter vom Netz geht; `wr-status` zeigt „aus“.
-  3. `wr-an` – wieder einschalten, `wr-status` zeigt „an“.
-  4. Relais im Wechselrichter einmal mit eigenen Augen prüfen, dann `WR_AUS_AKTIV = True`.
-- **Höchstens 7 Nächte am Stück aus** (`WR_MAX_NAECHTE`): Danach schaltet ihn der Morgenlauf ein, er bleibt bis zum Abend an. So kann die Zwangsladung (Force-Charge-SOC, Dez/Jan 20 %, vom BMS je Modul ausgelöst) greifen – der Gesamt-SOC zeigt ein fast leeres Einzelmodul (z. B. US3000C neben US5000) nicht an. Nach Ende Januar geht er tagsüber ebenfalls wieder an.
-- **`akku`** (nur lesen): zeigt alle Akku-/BMS-Felder aus `inverterDetail`, um Einzelmodul-Werte oder Lade-/Entladegrenzen zu finden.
-- **Fehler:** Klappt das Ausschalten nicht (Cloud/Web nicht erreichbar), versucht es der nächste Lauf erneut – nur Warnung. Klappt das Einschalten zweimal hintereinander nicht, kommt eine Fehlermail.
+- **Automation** (`WR_AUS_AKTIV = True`, on since 10 Dec 2026) – tested manually beforehand:
+  1. `wr-status` – shows the way and the current state (with `api` also whether CID 52/54 are "allowed").
+  2. `wr-aus` – check in the app that the inverter disconnects from the grid; `wr-status` shows "aus" (off).
+  3. `wr-an` – switch back on, `wr-status` shows "an" (on).
+  4. Check the relay in the inverter once with your own eyes, then `WR_AUS_AKTIV = True`.
+- **Off for at most 7 nights in a row** (`WR_MAX_NAECHTE`): After that the morning run switches it on, and it stays on until the evening. This lets force charging (force-charge SOC, Dec/Jan 20 %, triggered by the BMS per module) kick in – the overall SOC doesn't show an almost empty single module (e.g. a US3000C next to US5000s). After the end of January it is also switched back on during the day.
+- **`akku`** (read only): shows all battery/BMS fields from `inverterDetail`. The RAI sees the stack as **one** battery – there are no per-module values; the BMS only reports total charge/discharge current limits and alarm flags.
+- **Errors:** If switching off fails (cloud/web not reachable), the next run tries again – warning only. If switching on fails twice in a row, an error e-mail is sent.
 
-## Entladegrenze und Zwangslade-SOC
+## Overdischarge and force-charge SOC
 
-Im Winter reicht die Sonne selten, um die Akkus voll zu laden. Damit sie nicht wochenlang am unteren Rand hängen, setzt das Skript die **Entladegrenze** (Overdischarge-SOC, in der App unter *Battery settings*) im **November und Februar auf 30 %**, im **Dezember und Januar auf 40 %** und am 1. März zurück auf **15 %** (`ODSOC_NORMAL`). Der Wechselrichter entlädt den Akku dann nicht unter diese Grenze, und das Skript legt ihn bei SOC ≤ Grenze schlafen.
+In winter the sun rarely charges the batteries fully. So that they don't hang at the bottom for weeks, the script sets the **overdischarge SOC** (OSOC, discharge limit, in the app under *Battery settings*) to **30 % in November and February**, **40 % in December and January**, and back to **15 %** on 1 March (`ODSOC_NORMAL`). The inverter then doesn't discharge the batteries below this limit, and the script puts them to sleep at SOC ≤ limit.
 
-Genauso gleicht es den **Zwangslade-SOC** (Force-Charge-SOC, **CID 160**) ab: im **Dezember und Januar 20 %**, sonst **11 %** (`FSOC_NORMAL`, je Monat `fsoc` im `MONATSPLAN`). Grund: In diesen Monaten ist der Wechselrichter oft tagelang aus, und ein kleineres Modul (US3000C neben 3× US5000) läuft schneller leer, als der Gesamt-SOC zeigt – mit 20 % bleibt genug Puffer bis zur Abschaltung des Moduls. Der Zwangslade-SOC muss immer unter der Entladegrenze liegen. Hinweis im Protokoll z. B. „Zwangsladung: 11 → 20 %, bestätigt“.
+The **force-charge SOC** (FSOC, **CID 160**) is synchronised the same way: **20 % in December and January**, otherwise **11 %** (`FSOC_NORMAL`, per month `fsoc` in `MONATSPLAN`). Reason: in these months the inverter is often off for days, and a smaller module (US3000C next to 3× US5000) runs empty faster than the overall SOC shows – 20 % leaves enough buffer before the module shuts down. The FSOC must always be below the OSOC. Protocol note e.g. "Zwangsladung: 11 → 20 %, bestätigt".
 
-- **Aus der Ferne schreibbar seit dem Firmware-Update** von Wechselrichter und Datenlogger (26.11.2026). Vorher meldeten App, Web und API beim Overdischarge-SOC „Datenlogger offline“. Mit `ODSOC_SCHREIBEN = False` würde das Skript nur prüfen und bei Abweichung täglich per Mail erinnern.
-- **Geprüft wird zusammen mit dem Ladeslot:** um **07:15** und **10:15** (Reserve), sonst nie. Weicht der Wert ab, schreibt das Skript den Planwert – auch nach einer Handänderung in der App (Hinweis im Protokoll, z. B. „Entladegrenze: 35 → 30 %, bestätigt“ bzw. „Zwangsladung: 11 → 20 %, bestätigt“). **Dauerhaft ändern also im `MONATSPLAN`.**
-- **Schreibvorgänge:** Entladegrenze 4 im Jahr (1. November, 1. Dezember, 1. Februar, 1. März), Zwangslade-SOC 2 (1. Dezember, 1. Februar), plus Korrekturen.
-- **Kontrolle:** Nach dem Schreiben wird zweimal zurückgelesen (nach 15 und 30 s). Jeder Morgenlauf vergleicht den Wert mit dem Plan (nur lesen).
-- **Sperre:** Bleibt ein Schreibversuch unbestätigt (Cloud nimmt an, Wechselrichter übernimmt nicht – z. B. Datenlogger offline), gibt es **Fehler + E-Mail** und **höchstens einen Versuch pro Tag**; der nächste folgt am nächsten Morgen. Dasselbe gilt für den Ladeslot. Der manuelle Befehl `ladeslot` umgeht die Sperre.
-- **CID:** Beim RAI-3K-48ES-5G **158** = Entladegrenze (`ODSOC_CID`), **160** = Zwangslade-SOC (`FSOC_CID`), 157 = Reserve-/Backup-SOC (wird nicht geändert). **Bei anderen Geräten** vorher prüfen:
-  1. *Run workflow* → `grenzen` starten. Das liest drei Kandidaten (CID 157, 158, 160) nur aus.
-  2. Die Werte mit der Solis-App vergleichen: Welche CID zeigt den Overdischarge-SOC? (Sicherheitshalber den Wert in der App kurz testweise ändern und `grenzen` erneut starten.)
-  3. Im Skript `ODSOC_CID` eintragen, `ODSOC_NORMAL` prüfen (Normalwert, hier 15 %) und `ODSOC_STEUERN = True`.
-- **Schwelle und Entladegrenze bewusst gleich:** Der Akku entlädt bis zur Grenze und schläft genau dort ein. Morgens nach dem Ausschalten bleibt er im sparsamen Standby, statt weiter zu entladen.
-- Werte außerhalb 5–50 % schreibt das Skript nie.
+- **Writable remotely since the firmware update** of inverter and data logger (26 Nov 2026). Before that, app, web and API reported "data logger offline" for the overdischarge SOC. With `ODSOC_SCHREIBEN = False` the script would only check and send a daily reminder e-mail on deviation.
+- **Checked together with the charge slot:** at **07:15** and **10:15** (backup), never otherwise. If the value deviates, the script writes the planned value – even after a manual change in the app (protocol note e.g. "Entladegrenze: 35 → 30 %, bestätigt" or "Zwangsladung: 11 → 20 %, bestätigt"). **So make permanent changes in `MONATSPLAN`.**
+- **Write operations:** OSOC 4 a year (1 November, 1 December, 1 February, 1 March), FSOC 2 (1 December, 1 February), plus corrections.
+- **Verification:** After writing, the value is read back twice (after 15 and 30 s). Every morning run compares the value with the plan (read only).
+- **Lock:** If a write attempt remains unconfirmed (cloud accepts, inverter doesn't apply – e.g. data logger offline), there is an **error + e-mail** and **at most one attempt per day**; the next one follows the next morning. The same applies to the charge slot. The manual command `ladeslot` bypasses the lock.
+- **CID:** On the RAI-3K-48ES-5G **158** = OSOC (`ODSOC_CID`), **160** = FSOC (`FSOC_CID`), 157 = reserve/backup SOC (not changed). **On other devices** check first:
+  1. *Run workflow* → start `grenzen`. It only reads three candidates (CID 157, 158, 160).
+  2. Compare the values with the Solis app: which CID shows the overdischarge SOC? (To be safe, briefly change the value in the app as a test and run `grenzen` again.)
+  3. Enter `ODSOC_CID` (and `FSOC_CID`) in the script, check `ODSOC_NORMAL` (normal value, here 15 %) and set `ODSOC_STEUERN = True`.
+- **Threshold and OSOC deliberately equal:** The batteries discharge down to the limit and fall asleep exactly there. In the morning after switching off they stay in economical standby instead of discharging further.
+- The script never writes values outside 5–50 %.
 
-## Einstellungen (oben in `solis_tou.py`)
+## Settings (at the top of `solis_tou.py`)
 
 ```python
 MONATSPLAN = {
-    1:  {"abend": 17, "soc": 40, "odsoc": 40, "fsoc": 20},   # Dez/Jan 40/40/20, Nov/Feb 30/30
+    1:  {"abend": 17, "soc": 40, "odsoc": 40, "fsoc": 20},   # Dec/Jan 40/40/20, Nov/Feb 30/30
     # …
-    3:  {"abend": 18, "abend_sz": 19, "soc": 15},   # abend_sz = solange Sommerzeit gilt
+    3:  {"abend": 18, "abend_sz": 19, "soc": 15},   # abend_sz = while DST applies
     # …
     12: {"abend": 16, "soc": 40, "odsoc": 40, "fsoc": 20},
 }
-LADESTROM = "0.1"         # Ladestrom von Slot 1 in A
-ODSOC_STEUERN = True      # Entladegrenze + Zwangslade-SOC prüfen/steuern (07:15 + 10:15)
-ODSOC_SCHREIBEN = True    # per API schreiben (seit Firmware-Update 26.11.2026 möglich)
-ODSOC_CID = 158           # CID des Overdischarge-SOC (RAI-3K-48ES-5G)
-ODSOC_NORMAL = 15         # Entladegrenze, wenn der Monat keine eigene hat
-FSOC_CID = 160            # CID des Force-Charge-SOC
-FSOC_NORMAL = 11          # Zwangslade-SOC, wenn der Monat keinen eigenen hat
-WR_AUS_AKTIV = True       # Wechselrichter Dez/Jan nachts aus
-WR_MAX_NAECHTE = 7        # spätestens danach morgens AN bis zum Abend
-PRUEF_ENDE = 6            # letzte Prüfung 06:00–06:59
-AUS_BEGINN = 7            # ab hier TOU aus
+LADESTROM = "0.1"         # charge current of slot 1 in A
+ODSOC_STEUERN = True      # check/control OSOC + FSOC (07:15 + 10:15)
+ODSOC_SCHREIBEN = True    # write via API (possible since firmware update 26 Nov 2026)
+ODSOC_CID = 158           # CID of the overdischarge SOC (RAI-3K-48ES-5G)
+ODSOC_NORMAL = 15         # OSOC if the month has none of its own
+FSOC_CID = 160            # CID of the force-charge SOC
+FSOC_NORMAL = 11          # FSOC if the month has none of its own
+WR_AUS_AKTIV = True       # inverter off at night in Dec/Jan
+WR_MAX_NAECHTE = 7        # after this at the latest: ON in the morning until the evening
+PRUEF_ENDE = 6            # last check 06:00–06:59
+AUS_BEGINN = 7            # TOU off from here
 LETZTE_AUS_SICHERUNG = 10
-LADESLOT_ABGLEICH = True  # False = Ladeslot nie automatisch ändern
+LADESLOT_ABGLEICH = True  # False = never change the charge slot automatically
 ```
 
-`soc` kannst du jederzeit ändern, das kostet keine Schreibvorgänge. Legst du einen `abend` früher als 16 Uhr, erweitere den cron-job.org-Job, damit die Läufe die neue Uhrzeit abdecken.
+You can change `soc` at any time; it costs no write operations. If you set an `abend` earlier than 16:00, extend the cron-job.org job so that the runs cover the new time.
 
-## Protokoll
+## Protocol
 
-Öffne `PROTOKOLL.md` im **privaten** Repo `solis-protokoll` auf GitHub. Die Datei wird dort als Tabelle angezeigt, auch in der GitHub-App am Handy.
+Open `PROTOKOLL.md` in the **private** repo `solis-protokoll` on GitHub. The file is displayed there as a table, also in the GitHub mobile app.
 
-Die Tabellen sind bewusst schmal gehalten, damit sie auch am Handy im Hochformat passen. Die Spalten sind ganz unten in `PROTOKOLL.md` in einer Legende erklärt. Hinweise (Fehler, manuelle Schaltungen, Ladeslot-Wechsel) stehen als Liste unter der Tabelle, die betroffene Nacht ist mit ⚠ markiert. Es werden höchstens 15 Nächte mit Hinweisen aufgelistet (`HINWEISE_MAX`), ältere stehen in der CSV.
+The tables are deliberately narrow so that they fit on a phone in portrait mode. The columns are explained in a legend at the very bottom of `PROTOKOLL.md`. Notes (errors, manual switching, charge slot changes) are listed below the table; identical notes of a night are grouped with all their times, and the affected night is marked with ⚠. At most 15 nights with notes are listed (`HINWEISE_MAX`); older ones are in the CSV.
 
-Darunter folgt eine **Monatsübersicht** mit einer Zeile pro Monat (neueste oben, bis zu 60 Monate). Sie zeigt Nächte mit Schlaf, durchgelaufene Nächte, Ø SOC beim Einschalten, Ø Schlafzeit und Fehler. Die Anzahl der Tage bzw. Monate stellst du oben im Skript mit `PROTOKOLL_TAGE` und `MONATS_UEBERSICHT` ein.
+Below follows a **monthly overview** with one line per month (newest on top, up to 60 months). It shows nights with sleep, nights without sleep, avg. SOC at switch-on, avg. sleep time and errors. You set the number of days and months at the top of the script with `PROTOKOLL_TAGE` and `MONATS_UEBERSICHT`.
 
-So funktioniert es:
-- Der Workflow holt `solis-protokoll` mit dem `PROTOKOLL_TOKEN` in den Unterordner `protokoll-repo` und übergibt ihn dem Skript als `PROTOKOLL_DIR`.
-- Das Skript schreibt jede Schaltung sowie morgens einmal den SOC in `protokoll/ereignisse.csv` und erzeugt daraus `PROTOKOLL.md`.
-- Der Workflow committet beide Dateien ins private Repo, aber nur, wenn sich etwas geändert hat (meist 1–2 kleine Commits pro Tag).
-- Dry-Runs und `status` werden nicht protokolliert.
-- **Fehlt der Token oder ist er ungültig, läuft die Steuerung trotzdem**, nur ohne Protokoll. Im Lauf erscheint dann eine gelbe Warnung.
+How it works:
+- The workflow fetches `solis-protokoll` with the `PROTOKOLL_TOKEN` into the subfolder `protokoll-repo` and passes it to the script as `PROTOKOLL_DIR`.
+- The script writes every switching operation plus the SOC once in the morning to `protokoll/ereignisse.csv` and generates `PROTOKOLL.md` from it.
+- The workflow commits both files to the private repo, but only if something changed (usually 1–2 small commits a day).
+- Dry runs and `status` are not logged.
+- **If the token is missing or invalid, the control still runs**, just without a protocol. A yellow warning then appears in the run.
 
-**Wichtig für GitHub Desktop:** Im Repo `solis-protokoll` schreibt der Workflow selbst. Wenn du es lokal geklont hast, vor eigenen Änderungen immer zuerst **„Fetch origin“ / „Pull origin“**.
+**Important for GitHub Desktop:** The workflow itself writes to the repo `solis-protokoll`. If you have cloned it locally, always **"Fetch origin" / "Pull origin"** first before making your own changes.
 
-## Sicherheit
+## Safety
 
-- Beim TOU-Schalten ändert das Skript nur Bit 1 im Speichermodus-Register (CID 636 ≙ Modbus 43110). Alle anderen Bits bleiben unverändert.
-- Beim Ladeslot ändert es nur Ladestrom und Ladezeit von Slot 1 (CID 103), bei den Grenzen nur Entladegrenze (CID 158) und Zwangslade-SOC (CID 160).
-- **Pro Lauf gibt es höchstens einen Schreibbefehl je Register.** Danach wird zurückgelesen. Ist der neue Wert nicht bestätigt, gibt es eine gelbe Warnung, und der nächste Lauf prüft erneut.
-- Der Ladestrom 0,1 A wird von der API als `0` gelesen, intern arbeitet der Wechselrichter aber mit 0,1 A. Beim morgendlichen Abgleich gilt deshalb ein gelesener Strom bis 0,1 A als passend; ein deutlich höherer Wert (z. B. 50 A) wird erkannt und auf 0,1 A korrigiert.
-- **Geduld bei Cloud-Störungen:** Jeder API-Aufruf wird bis zu dreimal versucht, mit 10 und 30 s Pause dazwischen. Die SolisCloud hat erfahrungsgemäß kurze Aussetzer, gehäuft um Mitternacht Pekinger Zeit (17:00 bzw. 18:00 bei uns) – deshalb starten die Läufe zur Minute 15.
-- **Fehler mit E-Mail** gibt es in diesen Fällen:
-  - Die API lehnt einen Schreibbefehl ab.
-  - Die Cloud ist **zweimal in Folge** nicht erreichbar oder der SOC zweimal in Folge nicht lesbar (ein nicht lesbarer Netzwert gibt nur eine Warnung).
-  - Der Wechselrichter lässt sich zweimal in Folge nicht einschalten, oder eine Grenze bzw. der Ladeslot wird nicht übernommen.
-  - Die letzte Aus-Sicherung am Vormittag findet TOU noch AN vor (oder kann es wegen der Cloud nicht prüfen, obwohl TOU nicht bestätigt aus ist).
-- **Eine Mail pro Störung:** Dauert eine Cloud-Störung länger, kommt nur beim zweiten Aussetzer in Folge eine Mail; weitere Aussetzer derselben Störung sind nur Warnungen. Nach einem erfolgreichen Lauf kann die nächste Störung wieder melden.
-- **Kein Alarm bei einzelnen Cloud-Aussetzern:** Ein einzelner gescheiterter Lauf ergibt nur eine gelbe Warnung und einen Hinweis im Protokoll – der nächste Lauf holt es nach. Ohne Protokoll-Repo wird jeder Aussetzer gemeldet (dann fehlt das Gedächtnis).
-- Fällt das Ausschalten am Morgen komplett aus, passiert tagsüber nichts: Außerhalb des Ladeslots arbeitet der Wechselrichter trotz TOU normal im Self-Use.
-- Notfall: unter *Actions → Run workflow* `off` ohne Dry-Run wählen. Oder in der Solis-App TOU ausschalten.
-- **Forks und Pull Requests** fremder Leute bekommen keinen Zugriff auf deine Secrets, und der Workflow reagiert nicht auf Pull Requests.
+- When switching TOU, the script only changes bit 1 in the storage mode register (CID 636 ≙ Modbus 43110). All other bits remain unchanged.
+- For the charge slot it only changes charge current and charge time of slot 1 (CID 103), for the limits only OSOC (CID 158) and FSOC (CID 160).
+- **At most one write command per register per run.** The value is then read back. If the new value is not confirmed, there is a yellow warning and the next run checks again.
+- The API reads the 0.1 A charge current as `0`, but internally the inverter works with 0.1 A. In the morning check a read current of up to 0.1 A therefore counts as matching; a clearly higher value (e.g. 50 A) is detected and corrected to 0.1 A.
+- **Patience with cloud outages:** Every API call is tried up to three times, with 10 and 30 s pauses in between. In our experience the SolisCloud has short outages, especially around midnight Beijing time (17:00 or 18:00 in Germany) – that's why the runs start at minute 15.
+- **Errors with e-mail** occur in these cases:
+  - The API rejects a write command.
+  - The cloud is not reachable **twice in a row**, or the SOC can't be read twice in a row (an unreadable grid value only gives a warning).
+  - The inverter can't be switched on twice in a row, or a limit or the charge slot is not applied.
+  - The last off safeguard in the morning finds TOU still ON (or can't check it because of the cloud, although TOU is not confirmed off).
+- **One e-mail per outage:** If a cloud outage lasts longer, an e-mail is only sent on the second failure in a row; further failures of the same outage are only warnings. After a successful run, the next outage can report again.
+- **No alarm for single cloud failures:** A single failed run only gives a yellow warning and a note in the protocol – the next run catches up. Without a protocol repo every failure is reported (there is no memory then).
+- If switching off in the morning fails completely, nothing happens during the day: outside the charge slot the inverter works normally in self-use despite TOU.
+- Emergency: choose `off` without dry run under *Actions → Run workflow*. Or switch TOU off in the Solis app.
+- **Forks and pull requests** from other people get no access to your secrets, and the workflow doesn't react to pull requests.
 
-## Actions-Minuten
+## Actions minutes
 
-In **öffentlichen** Repos sind die Minuten auf Standard-Runnern kostenlos. Im privaten Repo: ca. 19 Läufe pro Tag, jeder zählt als volle Minute → ca. 590 min/Monat, bei gestörter Solis-Cloud bis ca. 1.100 min (frei sind 2.000).
+In **public** repos the minutes on standard runners are free. In a private repo: approx. 19 runs a day, each counting as a full minute → approx. 590 min/month, up to approx. 1,100 min if the Solis cloud is disrupted (2,000 are free).
 
-Das Skript bricht nach spätestens 150 s ab (normale Läufe brauchen 10–60 s, länger nur bei Cloud-Störungen), die Notbremse von GitHub greift nach 4 min.
+The script aborts after 150 s at the latest (normal runs take 10–60 s, longer only during cloud outages); GitHub's emergency brake kicks in after 4 min.
 
-Den genauen Zeitplan aller Läufe findest du in `ZEITPLAN.md`.
+You'll find the exact schedule of all runs in `ZEITPLAN.md`.

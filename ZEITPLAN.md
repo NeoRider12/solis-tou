@@ -1,51 +1,51 @@
-# Zeitplan der Läufe (Ortszeit Deutschland)
+# Schedule of the runs (German local time)
 
-Gestartet wird von cron-job.org: **stündlich zur Minute 15, rund um die Uhr**, ganzjährig gleich und direkt in deutscher Ortszeit. **November–Februar** zusätzlich zu den Minuten 0, 30 und 45 von 8 bis 15 Uhr (Winterschlaf, zweiter Job). Läufe außerhalb der Prüf- und Ausschaltzeiten lesen nur. GitHub braucht danach meist nur wenige Sekunden bis zum Start.
+Runs are started by cron-job.org: **hourly at minute 15, around the clock**, the same all year and directly in German local time. **November–February** additionally at minutes 0, 30 and 45 from 08:00 to 15:59 (winter sleep, second job). Runs outside the check and switch-off times only read. GitHub then usually needs only a few seconds to start.
 
-Was ein Lauf tut, hängt vom **Abendbeginn** des Monats ab (siehe `MONATSPLAN` im Skript bzw. README):
+What a run does depends on the month's **evening start** (see `MONATSPLAN` in the script or the README):
 
-| Startzeit | Was passiert |
+| Start time | What happens |
 |---|---|
-| 11:15 bis vor Abendbeginn | Tag – TOU bleibt aus (nur lesen) |
-| ab Abendbeginn (z. B. Dez 16:15, Juni 21:15) | Prüfung → ggf. **EIN** |
-| stündlich bis 05:15 | Prüfung → ggf. EIN |
-| 06:15 | letzte Prüfung → ggf. EIN |
-| 07:15 | **AUS** + Abgleich Ladeslot, Entladegrenze, Zwangslade-SOC (10:15 Reserve) |
-| 08:15, 09:15 | Aus-Sicherung |
-| 10:15 | letzte Aus-Sicherung, **Fehler-Mail, falls TOU noch AN** |
+| 11:15 until before the evening start | Day – TOU stays off (read only) |
+| from the evening start (e.g. Dec 16:15, June 21:15) | Check → **ON** if needed |
+| hourly until 05:15 | Check → ON if needed |
+| 06:15 | last check → ON if needed |
+| 07:15 | **OFF** + sync of charge slot, OSOC, FSOC (10:15 backup) |
+| 08:15, 09:15 | Off safeguard |
+| 10:15 | last off safeguard, **error e-mail if TOU is still ON** |
 
-**November–Februar (Winterschlaf):** Ab 07:15 wird TOU **nicht** automatisch ausgeschaltet. Hat der Akku geschlafen, prüft jeder Lauf (07:15, dann alle 15 Min. 8:00–15:45) die Einspeisung am Smart-Meter: ≥ 50 W → **AUS** (Akku geweckt), sonst schläft er weiter. Keine Fehler-Mail „10:15 noch AN“.
+**November–February (winter sleep):** From 07:15 TOU is **not** switched off automatically. If the batteries slept, every run (07:15, then every 15 min 08:00–15:45) checks the feed-in at the smart meter: ≥ 50 W → **OFF** (batteries woken up), otherwise they keep sleeping. No error e-mail "still ON at 10:15".
 
-**Dezember–Januar (Wechselrichter nachts aus):** Abends bzw. nachts geht der Wechselrichter mit TOU an **aus** (auch wenn TOU schon an war), mit TOU aus (Wecken) wieder **an**. War er 7 Nächte am Stück aus, schaltet ihn der Lauf um 07:15 **an** bis zum Abend (Zwangsladung möglich). Am 01.02. morgens geht er ebenfalls an.
+**December–January (inverter off at night):** In the evening or at night the inverter goes **off** with TOU on (even if TOU was already on), and back **on** with TOU off (wake-up). If it has been off for 7 nights in a row, the 07:15 run switches it **on** until the evening (force charging possible). On 1 Feb it is also switched on in the morning.
 
-## Wann der Ladeslot neu geschrieben wird
+## When the charge slot is rewritten
 
-Immer morgens um 07:15 für die kommende Nacht, aber nur, wenn sich der Abendbeginn ändert:
+Always at 07:15 in the morning for the coming night, but only when the evening start changes:
 
-| Datum | Ladeslot 1 |
+| Date | Charge slot 1 |
 |---|---|
-| 01.03. | 18:15–07:15 (Ende Winterschlaf) |
-| Beginn Sommerzeit (letzter So. im März) | 19:15–07:15 |
-| 01.04. | 20:15–07:15 |
-| 01.05. | 21:15–07:15 |
-| 01.09. | 20:15–07:15 |
-| 01.10. | 19:15–07:15 |
-| Ende Sommerzeit (letzter So. im Oktober) | 17:15–07:15 |
-| 01.11. | **00:00–23:59** (Winterschlaf, bis Ende Februar unverändert) |
+| 1 Mar | 18:15–07:15 (end of winter sleep) |
+| Start of DST (last Sunday in March) | 19:15–07:15 |
+| 1 Apr | 20:15–07:15 |
+| 1 May | 21:15–07:15 |
+| 1 Sep | 20:15–07:15 |
+| 1 Oct | 19:15–07:15 |
+| End of DST (last Sunday in October) | 17:15–07:15 |
+| 1 Nov | **00:00–23:59** (winter sleep, unchanged until the end of February) |
 
-Geprüft wird nur noch um **07:15** (Zeit und Ladestrom 0,1 A), mit **10:15** als Reserve, falls die Cloud morgens hakt. Andere Läufe lesen den Ladeslot nicht mehr.
+It is only checked at **07:15** (time and charge current 0.1 A), with **10:15** as a backup in case the cloud is having problems in the morning. Other runs no longer read the charge slot.
 
-## Legende
+## Legend
 
-- **Prüfung → ggf. EIN:** Ist TOU schon an, passiert nichts. Ist TOU aus, wird der SOC gelesen und bei SOC ≤ Schwelle des Monats eingeschaltet. In der Prüfphase wird nie ausgeschaltet.
-- **AUS / Aus-Sicherung:** Ist TOU an, wird es ausgeschaltet. Ist es schon aus, wird nur gelesen.
+- **Check → ON if needed:** If TOU is already on, nothing happens. If TOU is off, the SOC is read and TOU is switched on at SOC ≤ the month's threshold. TOU is never switched off during the check phase.
+- **OFF / off safeguard:** If TOU is on, it is switched off. If it is already off, it is only read.
 
-## Ablauf einer einzelnen Schaltung (ab Startzeit)
+## Sequence of a single switching operation (from start time)
 
-| Zeitpunkt (ca.) | Schritt |
+| Time (approx.) | Step |
 |---|---|
-| +0:20 | Skript startet und liest den Speichermodus |
-| +0:25 | **ein** Schreibbefehl (nur das TOU-Bit) |
-| +0:40 | 1. Kontrolle durch Zurücklesen; wenn bestätigt → fertig |
-| +1:10 | 2. Kontrolle; wenn bestätigt → fertig, sonst gelbe Warnung |
-| nächste volle Stunde | nächster Lauf liest neu und schreibt bei Bedarf erneut |
+| +0:20 | Script starts and reads the storage mode |
+| +0:25 | **one** write command (only the TOU bit) |
+| +0:40 | 1st verification by reading back; if confirmed → done |
+| +1:10 | 2nd verification; if confirmed → done, otherwise yellow warning |
+| next full hour | next run reads again and writes again if needed |
