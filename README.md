@@ -24,7 +24,7 @@ Im Wechselrichter ist ein **Ladeslot mit 0,1 A** eingestellt. Ist TOU an, lädt 
 | November | 17:15 |
 | Dezember | 16:15 |
 
-TOU an bei **SOC ≤ 30 % von November bis Februar**, sonst **≤ 15 %** (je Monat änderbar, kostet keine Schreibvorgänge). Die **Entladegrenze** zieht mit (Nov–Feb 30 %, sonst 15 %), siehe *Entladegrenze im Winter*. Ladeslot 1 läuft vom Abendbeginn bis **07:15** mit **0,1 A** – Beginn und Ende liegen genau auf den Startzeiten bei cron-job.org (Minute 15, `SLOT_MINUTE`). TOU aus ab 07:15, Aus-Sicherungen bis 10 Uhr. **Ausnahme November–Februar:** Winterschlaf, siehe unten.
+TOU an bei **SOC ≤ 40 % im Dezember und Januar**, **≤ 30 % im November und Februar**, sonst **≤ 15 %** (je Monat änderbar, kostet keine Schreibvorgänge). Die **Entladegrenze** zieht mit (40 / 30 / 15 %), der **Zwangslade-SOC** liegt im Dezember und Januar bei 20 %, sonst bei 11 %, siehe *Entladegrenze im Winter*. Ladeslot 1 läuft vom Abendbeginn bis **07:15** mit **0,1 A** – Beginn und Ende liegen genau auf den Startzeiten bei cron-job.org (Minute 15, `SLOT_MINUTE`). TOU aus ab 07:15, Aus-Sicherungen bis 10 Uhr. **Ausnahme November–Februar:** Winterschlaf, siehe unten.
 
 - In der Prüfphase wird **nur eingeschaltet, nie ausgeschaltet**.
 - **Ladeslot nachführen:** Morgens prüft das Skript, ob Ladeslot 1 zur kommenden Nacht passt, und setzt ihn bei Bedarf neu – nur bei einem neuen Abendbeginn und bei der Zeitumstellung, also ca. 8× im Jahr. Die SOC-Schwelle wird nie geschrieben, sie gilt nur im Skript. Entladezeiten und die Slots 2 und 3 bleiben unverändert.
@@ -164,13 +164,15 @@ Der Speicher-Wechselrichter (RAI) schaltet nur den Akku parallel zum Netz auf �
   2. `wr-aus` – in der App prüfen, ob der Wechselrichter vom Netz geht; `wr-status` zeigt „aus“.
   3. `wr-an` – wieder einschalten, `wr-status` zeigt „an“.
   4. Relais im Wechselrichter einmal mit eigenen Augen prüfen, dann `WR_AUS_AKTIV = True`.
-- **Höchstens 5 Nächte am Stück aus** (`WR_MAX_NAECHTE`): Danach schaltet ihn der Morgenlauf ein, er bleibt bis zum Abend an. So kann die Zwangsladung (Force-Charge-SOC 11 %, vom BMS je Modul ausgelöst) greifen – der Gesamt-SOC zeigt ein fast leeres Einzelmodul (z. B. US3000C neben US5000) nicht an. Nach Ende Januar geht er tagsüber ebenfalls wieder an.
+- **Höchstens 7 Nächte am Stück aus** (`WR_MAX_NAECHTE`): Danach schaltet ihn der Morgenlauf ein, er bleibt bis zum Abend an. So kann die Zwangsladung (Force-Charge-SOC, Dez/Jan 20 %, vom BMS je Modul ausgelöst) greifen – der Gesamt-SOC zeigt ein fast leeres Einzelmodul (z. B. US3000C neben US5000) nicht an. Nach Ende Januar geht er tagsüber ebenfalls wieder an.
 - **`akku`** (nur lesen): zeigt alle Akku-/BMS-Felder aus `inverterDetail`, um Einzelmodul-Werte oder Lade-/Entladegrenzen zu finden.
 - **Fehler:** Klappt das Ausschalten nicht (Cloud/Web nicht erreichbar), versucht es der nächste Lauf erneut – nur Warnung. Klappt das Einschalten zweimal hintereinander nicht, kommt eine Fehlermail.
 
 ## Entladegrenze im Winter
 
-Im Winter reicht die Sonne selten, um die Akkus voll zu laden. Damit sie nicht wochenlang am unteren Rand hängen, setzt das Skript die **Entladegrenze** (Overdischarge-SOC, in der App unter *Battery settings*) von **November bis Februar auf 30 %** und am 1. März zurück auf **15 %** (`ODSOC_NORMAL`). Der Wechselrichter entlädt den Akku dann nicht unter 30 %, und das Skript legt ihn bei SOC ≤ 30 % schlafen.
+Im Winter reicht die Sonne selten, um die Akkus voll zu laden. Damit sie nicht wochenlang am unteren Rand hängen, setzt das Skript die **Entladegrenze** (Overdischarge-SOC, in der App unter *Battery settings*) im **November und Februar auf 30 %**, im **Dezember und Januar auf 40 %** und am 1. März zurück auf **15 %** (`ODSOC_NORMAL`). Der Wechselrichter entlädt den Akku dann nicht unter diese Grenze, und das Skript legt ihn bei SOC ≤ Grenze schlafen.
+
+Genauso gleicht es den **Zwangslade-SOC** (Force-Charge-SOC, **CID 160**) ab: im **Dezember und Januar 20 %**, sonst **11 %** (`FSOC_NORMAL`, je Monat `fsoc` im `MONATSPLAN`). Grund: In diesen Monaten ist der Wechselrichter oft tagelang aus, und ein kleineres Modul (US3000C neben 3× US5000) läuft schneller leer, als der Gesamt-SOC zeigt – mit 20 % bleibt genug Puffer bis zur Abschaltung des Moduls. Der Zwangslade-SOC muss immer unter der Entladegrenze liegen. Hinweis im Protokoll z. B. „Zwangsladung: 11 → 20 %, bestätigt“.
 
 - **Aus der Ferne schreibbar seit dem Firmware-Update** von Wechselrichter und Datenlogger (26.11.2026). Vorher meldeten App, Web und API beim Overdischarge-SOC „Datenlogger offline“. Mit `ODSOC_SCHREIBEN = False` würde das Skript nur prüfen und bei Abweichung täglich per Mail erinnern.
 - **Geprüft wird zusammen mit dem Ladeslot:** um **07:15** und **10:15** (Reserve), sonst nie. Weicht der Wert ab, schreibt das Skript den Planwert – auch nach einer Handänderung in der App (Hinweis im Protokoll, z. B. „Entladegrenze: 35 → 30 %, bestätigt“). **Dauerhaft ändern also im `MONATSPLAN`.**

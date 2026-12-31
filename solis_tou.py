@@ -77,11 +77,15 @@ import requests
 #   soc      = TOU an, wenn SOC <= diesem Wert (kostet keine Schreibvorgänge, frei änderbar)
 #   odsoc    = Entladegrenze (Overdischarge-SOC) im Wechselrichter für diesen Monat;
 #              fehlt der Eintrag, gilt ODSOC_NORMAL. Wird nur geschrieben, wenn sie sich ändert.
+#   fsoc     = Zwangslade-SOC (Force-Charge-SOC) für diesen Monat; fehlt der Eintrag, gilt
+#              FSOC_NORMAL. Muss unter odsoc liegen. Wird nur geschrieben, wenn er sich ändert.
 # Abendbeginn = Sonnenuntergang −1 Std., spätester Wert des Monats, auf volle Stunde aufgerundet.
 # cron-job.org startet stündlich rund um die Uhr – Änderungen am Abendbeginn brauchen dort nichts.
-# Nov–Feb: Schwelle UND Entladegrenze 30 % (Winterpuffer, Akku hungert nicht bei 15 %), sonst 15/15.
+# Nov + Feb: Schwelle UND Entladegrenze 30 % (Winterpuffer, Akku hungert nicht bei 15 %), sonst 15/15.
+# Dez + Jan: 40/40 und Zwangslade-SOC 20 % – der Wechselrichter ist dann oft tagelang aus, und das
+# kleinere Modul (US3000C neben 3× US5000) läuft schneller leer, als der Gesamt-SOC zeigt.
 MONATSPLAN = {
-    1:  {"abend": 17, "soc": 30, "odsoc": 30},
+    1:  {"abend": 17, "soc": 40, "odsoc": 40, "fsoc": 20},
     2:  {"abend": 18, "soc": 30, "odsoc": 30},
     3:  {"abend": 18, "abend_sz": 19, "soc": 15},
     4:  {"abend": 20, "soc": 15},
@@ -92,7 +96,7 @@ MONATSPLAN = {
     9:  {"abend": 20, "soc": 15},
     10: {"abend": 17, "abend_sz": 19, "soc": 15},
     11: {"abend": 17, "soc": 30, "odsoc": 30},
-    12: {"abend": 16, "soc": 30, "odsoc": 30},
+    12: {"abend": 16, "soc": 40, "odsoc": 40, "fsoc": 20},
 }
 LADESTROM = "0.1"         # Ladestrom von Slot 1 in A (lässt die Pylontech-BMS schlafen)
 SLOT_MINUTE = 15          # Minute für Beginn und Ende von Ladeslot 1 = Startminute bei cron-job.org
@@ -120,6 +124,12 @@ ODSOC_STEUERN = True
 ODSOC_SCHREIBEN = True    # False = nur prüfen und bei Abweichung täglich per Mail erinnern
 ODSOC_CID = 158           # bestätigt am 23.10.2026 (Abgleich mit der Solis-App)
 ODSOC_NORMAL = 15         # Overdischarge-SOC außerhalb des Winters (bewusst = SOC-Schwelle)
+FSOC_CID = 160            # Force-Charge-SOC (Zwangsladung; vom BMS je Modul ausgelöst)
+FSOC_NORMAL = 11          # Zwangslade-SOC, wenn der Monatsplan keinen eigenen Wert hat
+SOC_GRENZEN = {           # art → (CID, Protokoll-Ereignis, Name)
+    "odsoc": (ODSOC_CID, "ENTLADEGRENZE", "Entladegrenze"),
+    "fsoc": (FSOC_CID, "ZWANGSLADUNG", "Zwangslade-SOC"),
+}
 # Wechselrichter nachts vom Netz (Dez–Jan): Ist TOU an, wird der Speicher-Wechselrichter AUS-
 # geschaltet (keine Netzaufschaltung, Akku wird weder geladen noch entladen, spart ca. 15 W).
 # Wechselrichter und Datenlogger bleiben versorgt, Messwerte (psum, SOC) laufen weiter.
@@ -128,7 +138,7 @@ ODSOC_NORMAL = 15         # Overdischarge-SOC außerhalb des Winters (bewusst = 
 WR_AUS_AKTIV = True           # aktiv seit 10.12.2026 (wr-aus / wr-an per Web von Hand getestet).
                               # Mit WR_WEG = "api" ginge es erst nach Freigabe von CID 52/54.
 WR_AUS_MONATE = {12, 1}
-WR_MAX_NAECHTE = 5            # spätestens nach so vielen Nächten am Stück aus: morgens AN bis zum Abend,
+WR_MAX_NAECHTE = 7            # spätestens nach so vielen Nächten am Stück aus: morgens AN bis zum Abend,
                               # damit die Zwangsladung (Force-Charge-SOC, vom BMS je Modul ausgelöst)
                               # greifen kann – der Gesamt-SOC zeigt ein leeres Einzelmodul nicht an
 CID_WR_AN, CID_WR_AUS = 52, 54     # Solis-API für Hybrid-/Speicher-Wechselrichter
@@ -320,7 +330,7 @@ def werte_nacht_aus(d: date, evs: list[dict], vorbei: bool = True) -> dict:
     morgen = next((e for e in evs if e["ereignis"] == "MORGEN"), None)
     hinweise, fehler = [], 0
     for e in evs:
-        if e["ereignis"] in ("FEHLER", "WARNUNG", "LADESLOT", "ENTLADEGRENZE"):
+        if e["ereignis"] in ("FEHLER", "WARNUNG", "LADESLOT", "ENTLADEGRENZE", "ZWANGSLADUNG"):
             hinweise.append(f"{e['zeit'][11:]} {e['ereignis'].capitalize()}: {e['info']}")
             fehler += e["ereignis"] == "FEHLER"
         elif e["ereignis"] in ("TOU_AN", "TOU_AUS") and e["quelle"] != "auto":
@@ -682,7 +692,8 @@ def plan(d: date) -> dict:
     abend = m["abend_sz"] if sommerzeit and "abend_sz" in m else m["abend"]
     ladezeit = (WINTER_LADEZEIT if d.month in WINTERSCHLAF_MONATE
                 else f"{abend:02d}:{SLOT_MINUTE:02d}-{AUS_BEGINN:02d}:{SLOT_MINUTE:02d}")
-    return {"abend": abend, "soc": m["soc"], "odsoc": m.get("odsoc", ODSOC_NORMAL), "ladezeit": ladezeit}
+    return {"abend": abend, "soc": m["soc"], "odsoc": m.get("odsoc", ODSOC_NORMAL),
+            "fsoc": m.get("fsoc", FSOC_NORMAL), "ladezeit": ladezeit}
 
 
 def winterschlaf(now: datetime) -> bool:
@@ -905,29 +916,30 @@ def odsoc_aktiv() -> bool:
     return ODSOC_STEUERN and ODSOC_NORMAL is not None
 
 
-def setze_entladegrenze(d: date, dry_run: bool, alt: str | None = None) -> bool:
-    """Setzt den Overdischarge-SOC (ODSOC_CID) auf den Plan der Nacht ab Tag d.
-    Ein Schreibbefehl, danach Kontrolle durch Zurücklesen."""
-    ziel = plan(d)["odsoc"]
+def setze_entladegrenze(d: date, dry_run: bool, alt: str | None = None, art: str = "odsoc") -> bool:
+    """Setzt eine SOC-Grenze (art: "odsoc" Entladegrenze, "fsoc" Zwangslade-SOC) auf den Plan der
+    Nacht ab Tag d. Ein Schreibbefehl, danach Kontrolle durch Zurücklesen."""
+    cid, ereignis, name = SOC_GRENZEN[art]
+    ziel = plan(d)[art]
     if alt is None:
-        alt = read_cid(ODSOC_CID)
+        alt = read_cid(cid)
     try:
         ist = int(float(alt))
     except ValueError:
-        raise Fehler(f"Entladegrenze (CID {ODSOC_CID}) unlesbar: {alt!r}")
+        raise Fehler(f"{name} (CID {cid}) unlesbar: {alt!r}")
     if not 5 <= ziel <= 50:
-        raise Fehler(f"Entladegrenze {ziel} % außerhalb 5–50 % – bitte MONATSPLAN prüfen")
+        raise Fehler(f"{name} {ziel} % außerhalb 5–50 % – bitte MONATSPLAN prüfen")
     if ist == ziel:
-        print(f"Entladegrenze passt zum Plan ({ist} %).")
+        print(f"{name} passt zum Plan ({ist} %).")
         return True
-    print(f"Entladegrenze {ist} % → {ziel} % (Plan ab {d:%d.%m.})")
+    print(f"{name} {ist} % → {ziel} % (Plan ab {d:%d.%m.})")
     if dry_run:
         print("Dry-Run – es wurde nichts geschrieben.")
         return True
-    write_cid(ODSOC_CID, str(ziel), alt)
+    write_cid(cid, str(ziel), alt)
     print("Schreibbefehl von der Cloud angenommen.")
     if restzeit() < 25:
-        protokolliere("ENTLADEGRENZE", None, f"{ist} → {ziel} %, ohne Kontrolle (Zeitbudget)")
+        protokolliere(ereignis, None, f"{ist} → {ziel} %, ohne Kontrolle (Zeitbudget)")
         print("Kein Zeitbudget mehr für die Kontrolle – der nächste Lauf prüft erneut.")
         return True
     def passt(w: str) -> bool:
@@ -935,48 +947,50 @@ def setze_entladegrenze(d: date, dry_run: bool, alt: str | None = None) -> bool:
             return int(float(w)) == ziel
         except ValueError:
             return False
-    ok, zurueck = zuruecklesen(ODSOC_CID, passt)
+    ok, zurueck = zuruecklesen(cid, passt)
     if ok is None:
-        protokolliere("ENTLADEGRENZE", None, f"{ist} → {ziel} %, Kontrolle unvollständig (Zeitbudget)")
+        protokolliere(ereignis, None, f"{ist} → {ziel} %, Kontrolle unvollständig (Zeitbudget)")
         print("Kontrolle aus Zeitmangel unvollständig – der nächste Lauf prüft erneut.")
         return True
-    protokolliere("ENTLADEGRENZE", None, f"{ist} → {ziel} %, {'bestätigt' if ok else 'unbestätigt'}")
+    protokolliere(ereignis, None, f"{ist} → {ziel} %, {'bestätigt' if ok else 'unbestätigt'}")
     if ok:
-        print(f"OK – Entladegrenze {ziel} % bestätigt.")
+        print(f"OK – {name} {ziel} % bestätigt.")
         return True
-    print(f"::warning::Entladegrenze nicht bestätigt (gelesen: {zurueck or '?'}) – Cloud hat angenommen, "
+    print(f"::warning::{name} nicht bestätigt (gelesen: {zurueck or '?'}) – Cloud hat angenommen, "
           "Wechselrichter hat nicht übernommen (Datenlogger offline?).")
     return False
 
 
-def entladegrenze_abgleich(now: datetime, dry_run: bool) -> bool:
-    """Morgens: Entladegrenze mit dem Plan der kommenden Nacht vergleichen (nur lesen),
+def entladegrenze_abgleich(now: datetime, dry_run: bool, art: str = "odsoc") -> bool:
+    """Morgens: SOC-Grenze (Entladegrenze bzw. Zwangslade-SOC) mit dem Plan der kommenden Nacht
+    vergleichen (nur lesen),
     bei Abweichung schreiben – höchstens ein unbestätigter Versuch pro Tag (Sperre).
     Fehlt das Zeitbudget, macht es der nächste Lauf. Rückgabe False → Fehler + E-Mail."""
+    cid, ereignis, name = SOC_GRENZEN[art]
     if restzeit() < 35:
-        print("Entladegrenze-Abgleich übersprungen (Zeitbudget) – nächster Lauf.")
+        print(f"{name}-Abgleich übersprungen (Zeitbudget) – nächster Lauf.")
         return True
-    ziel = plan(now.date())["odsoc"]
-    alt = read_cid(ODSOC_CID)
+    ziel = plan(now.date())[art]
+    alt = read_cid(cid)
     if alt.strip() == str(ziel) or _gleich(alt, ziel):
-        print(f"Entladegrenze passt zum Plan ({ziel} %).")
+        print(f"{name} passt zum Plan ({ziel} %).")
         return True
     if not ODSOC_SCHREIBEN:
-        text = f"Entladegrenze {alt.strip()} % statt {ziel} % – bitte am Gerät einstellen"
-        if any(e["ereignis"] == "FEHLER" and e["info"].startswith("Entladegrenze") and "am Gerät" in e["info"]
+        text = f"{name} {alt.strip()} % statt {ziel} % – bitte am Gerät einstellen"
+        if any(e["ereignis"] == "FEHLER" and e["info"].startswith(name) and "am Gerät" in e["info"]
                and e["zeit"].startswith(now.strftime("%Y-%m-%d")) for e in lies_ereignisse()):
             print(f"{text} (Erinnerung heute schon verschickt).")
             return True
         print(f"::error::{text} (Overdischarge-SOC ist aus der Ferne nicht schreibbar).")
         protokolliere("FEHLER", None, text)
         return False
-    if heute_unbestaetigt("ENTLADEGRENZE", now):
-        print(f"Sperre: Entladegrenze {alt} % statt {ziel} %, aber heute blieb schon ein Schreibversuch "
+    if heute_unbestaetigt(ereignis, now):
+        print(f"Sperre: {name} {alt} % statt {ziel} %, aber heute blieb schon ein Schreibversuch "
               "unbestätigt – nächster Versuch morgen früh.")
         return True
-    if setze_entladegrenze(now.date(), dry_run, alt):
+    if setze_entladegrenze(now.date(), dry_run, alt, art):
         return True
-    protokolliere("FEHLER", None, f"Entladegrenze {ziel} % nicht übernommen (Datenlogger offline?) – "
+    protokolliere("FEHLER", None, f"{name} {ziel} % nicht übernommen (Datenlogger offline?) – "
                                   "nächster Versuch morgen früh")
     return False
 
@@ -1331,6 +1345,7 @@ def _ablauf(a, now: datetime) -> int:
         ok = setze_ladeslot(now.date(), a.dry_run)
         if odsoc_aktiv() and ODSOC_SCHREIBEN:
             ok = setze_entladegrenze(now.date(), a.dry_run) and ok
+            ok = setze_entladegrenze(now.date(), a.dry_run, art="fsoc") and ok
         elif odsoc_aktiv():
             print(f"Entladegrenze: {read_cid(ODSOC_CID)} %, Plan {plan(now.date())['odsoc']} % "
                   "(wird nicht geschrieben – am Gerät einstellen)")
@@ -1442,6 +1457,7 @@ def _ablauf(a, now: datetime) -> int:
         if odsoc_aktiv():
             try:
                 print(f"Entladegrenze (CID {ODSOC_CID}): {read_cid(ODSOC_CID)} %, Plan ab heute Abend {h['odsoc']} %")
+                print(f"Zwangslade-SOC (CID {FSOC_CID}): {read_cid(FSOC_CID)} %, Plan ab heute Abend {h['fsoc']} %")
             except Fehler as e:
                 print(f"Entladegrenze nicht lesbar: {e}")
         else:
@@ -1488,12 +1504,14 @@ def _ablauf(a, now: datetime) -> int:
         except Fehler as e:
             print(f"::warning::Ladeslot-Abgleich fehlgeschlagen: {e}")
         if odsoc_aktiv():
-            try:
-                if not entladegrenze_abgleich(now, a.dry_run):
-                    rc = 1
-            except Fehler as e:
-                print(f"::warning::Entladegrenze-Abgleich fehlgeschlagen: {e}")
-                protokolliere("WARNUNG", None, f"Entladegrenze-Abgleich: {e}")
+            for art in ("odsoc", "fsoc"):   # Werte im Plan so gewählt, dass die Reihenfolge egal ist
+                name = SOC_GRENZEN[art][2]
+                try:
+                    if not entladegrenze_abgleich(now, a.dry_run, art):
+                        rc = 1
+                except Fehler as e:
+                    print(f"::warning::{name}-Abgleich fehlgeschlagen: {e}")
+                    protokolliere("WARNUNG", None, f"{name}-Abgleich: {e}")
     return rc
 
 
