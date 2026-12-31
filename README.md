@@ -14,7 +14,7 @@ Charge slot 1 in the inverter is set to **0.1 A**. While TOU is on, the inverter
 
 **Monthly plan** (`MONATSPLAN` in the script): The evening start is sunset −1 h, using the latest value of the month, rounded up to the full hour, plus 15 minutes to match the run schedule. So the batteries never go to sleep while the sun could still charge them – **the sun has priority**. Calculated for northern Germany (approx. 52° N); adjust for other locations.
 
-| Month | Evening | SOC ≤ | OSOC | FSOC | WR Switch? |
+| Month | Evening | SOC ≤ | OSOC | FSOC | INV Switch? |
 |---|---|---|---|---|---|
 | Jan | 17:15 | 40 % | 40 % | 20 % | Yes |
 | Feb | 18:15 | 30 % | 30 % | 11 % | No |
@@ -29,7 +29,7 @@ Charge slot 1 in the inverter is set to **0.1 A**. While TOU is on, the inverter
 - **Evening** = evening start = start of charge slot 1 (DST = while daylight saving time applies, std. = from standard time on).
 - **SOC ≤** = TOU on as soon as the SOC drops to this value (only used inside the script, costs no write operations).
 - **OSOC** = overdischarge SOC (discharge limit), deliberately equal to the threshold. **FSOC** = force-charge SOC, always below OSOC. The script writes both to the inverter, see *Overdischarge and force-charge SOC*.
-- **WR Switch?** = inverter (WR, "Wechselrichter") off at night (with TOU on) and back on (with TOU off, or after 7 nights at the latest), see *Inverter off at night*.
+- **INV Switch?** = inverter off at night (with TOU on) and back on (with TOU off, or after 7 nights at the latest), see *Inverter off at night*.
 
 Charge slot 1 runs from the evening start until **07:15** at **0.1 A** – start and end are exactly on the cron-job.org run times (minute 15, `SLOT_MINUTE`). TOU off from 07:15, off safeguards until 10:00. **Exception November–February:** winter sleep, see below.
 
