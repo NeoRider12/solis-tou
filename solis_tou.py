@@ -128,8 +128,9 @@ ODSOC_NORMAL = 15         # Overdischarge-SOC außerhalb des Winters (bewusst = 
 WR_AUS_AKTIV = True           # aktiv seit 10.12.2026 (wr-aus / wr-an per Web von Hand getestet).
                               # Mit WR_WEG = "api" ginge es erst nach Freigabe von CID 52/54.
 WR_AUS_MONATE = {12, 1}
-WR_SOC_SICHERUNG = 7          # SOC <= Force-Charge-SOC (5 %) + 2 → Wechselrichter AN und nicht mehr
-                              # AUS, damit die Zwangsladung (bei 4 %) notfalls greifen kann
+WR_MAX_NAECHTE = 5            # spätestens nach so vielen Nächten am Stück aus: morgens AN bis zum Abend,
+                              # damit die Zwangsladung (Force-Charge-SOC, vom BMS je Modul ausgelöst)
+                              # greifen kann – der Gesamt-SOC zeigt ein leeres Einzelmodul nicht an
 CID_WR_AN, CID_WR_AUS = 52, 54     # Solis-API für Hybrid-/Speicher-Wechselrichter
 WR_WERT_AN, WR_WERT_AUS = "190", "222"
 WR_KANDIDATEN = (52, 54)           # werden von "wr-status" einzeln gelesen (48/53 kennt der RAI nicht)
@@ -1220,6 +1221,34 @@ def wr_schalten(an: bool, dry_run: bool) -> bool:
     return bool(ok)
 
 
+AKKU_MUSTER = ("bat", "bms", "soc", "soh", "charg", "storage", "force", "cell", "pack")
+
+
+def zeige_akku() -> None:
+    """Nur lesen: alle Batterie-/BMS-Felder aus inverterDetail (Suche nach Einzelmodul-Werten,
+    Lade-/Entladegrenzen oder Zwangslade-Flag). Einheiten aus den zugehörigen ...Str-Feldern."""
+    data = _detail()
+    treffer = sorted(k for k in data if any(m in k.lower() for m in AKKU_MUSTER) and not k.endswith("Str"))
+    print(f"inverterDetail: {len(data)} Felder, davon {len(treffer)} zu Akku/BMS:")
+    for k in treffer:
+        einheit = data.get(k + "Str") or ""
+        print(f"  {k} = {data[k]!r} {einheit}".rstrip())
+    rest = sorted(k for k in data if k not in treffer and not k.endswith("Str"))
+    print("Übrige Feldnamen (ohne Werte): " + ", ".join(rest))
+
+
+def wr_aus_naechte(now: datetime) -> int:
+    """Wie viele Nächte der Wechselrichter laut Protokoll schon am Stück aus ist (0 = an).
+    Gezählt ab der Nacht des ersten WR_AUS nach dem letzten bestätigten WR_AN, inkl. laufender Nacht."""
+    start = None
+    for e in lies_ereignisse():
+        if e["ereignis"] == "WR_AUS" and start is None:
+            start = date.fromisoformat(e["nacht"])
+        elif e["ereignis"] == "WR_AN" and "unbestätigt" not in e["info"]:
+            start = None
+    return (nacht_datum(now) - start).days + 1 if start else 0
+
+
 def wr_aus_laut_protokoll() -> bool:
     """True, wenn der Wechselrichter laut Protokoll zuletzt ausgeschaltet und seitdem nicht
     bestätigt wieder eingeschaltet wurde (spart das Abfragen bei jedem Lauf)."""
@@ -1246,7 +1275,7 @@ def zeige_grenzen() -> None:
 def main() -> int:
     p = argparse.ArgumentParser(description="Solis TOU / Akku-Schlaf per SolisCloud-API")
     p.add_argument("command", choices=["status", "auto", "on", "off", "ladeslot", "grenzen", "pv", "protokoll",
-                                       "wr-status", "wr-aus", "wr-an"])
+                                       "wr-status", "wr-aus", "wr-an", "akku"])
     p.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts schreiben")
     a = p.parse_args()
 
@@ -1313,6 +1342,10 @@ def _ablauf(a, now: datetime) -> int:
 
     if a.command == "pv":
         zeige_pv()
+        return 0
+
+    if a.command == "akku":
+        zeige_akku()
         return 0
 
     if a.command == "wr-status":
@@ -1387,7 +1420,8 @@ def _ablauf(a, now: datetime) -> int:
             if a.command == "auto":
                 netz_folgefehler = aussetzer_kurz_zuvor(now)
                 protokolliere("FEHLER" if netz_folgefehler else "WARNUNG", None,
-                              f"{CLOUD_PREFIX}: Netzwert nicht lesbar" + (" (zweimal in Folge)" if netz_folgefehler else ""))
+                              f"{CLOUD_PREFIX}: Netzwert nicht lesbar" + (" (zweimal in Folge)" if netz_folgefehler else "")
+                              + f" – {str(e)[:90]}")
     if morgen_eintrag:
         protokolliere("MORGEN", soc, f"TOU war {'an' if tou_an else 'aus'}")
 
@@ -1466,24 +1500,32 @@ def _ablauf(a, now: datetime) -> int:
 
 
 def wr_automatik(now: datetime, tou_nach_lauf: bool) -> int:
-    """1. TOU aus, aber Wechselrichter laut Protokoll aus → einschalten (zweimal gescheitert = Mail).
-       2. Dez–Jan: TOU an und Wechselrichter an → ausschalten, höchstens ein Versuch pro Nacht.
-       SOC-Sicherung: SOC <= WR_SOC_SICHERUNG → einschalten bzw. nicht ausschalten (Zwangsladung).
+    """1. Wechselrichter laut Protokoll aus → einschalten, wenn
+          a) TOU aus ist (z. B. Sonne), oder
+          b) tagsüber: er schon WR_MAX_NAECHTE Nächte am Stück aus war (Zwangsladung zulassen)
+             oder die Monate WR_AUS_MONATE vorbei sind.
+          Zweimal gescheitert = Mail.
+       2. Dez–Jan abends/nachts: TOU an und Wechselrichter an → ausschalten, höchstens ein Versuch
+          pro Nacht (tagsüber nie – so bleibt er nach 1b bis zum Abend an).
        Rückgabe: Exit-Code (1 = Fehler + E-Mail)."""
     rc = 0
-    soc = LOG.get("soc")
-    sicherung = soc is not None and soc <= WR_SOC_SICHERUNG
+    tag = phase(now) == "aus"
+    naechte = wr_aus_naechte(now)
+    pflicht = tag and tou_nach_lauf and (naechte >= WR_MAX_NAECHTE or now.month not in WR_AUS_MONATE)
     try:
-        if (not tou_nach_lauf or sicherung) and wr_aus_laut_protokoll():
-            LOG["wr_grund"] = "TOU aus → " if not tou_nach_lauf else f"SOC {soc:.0f} % → "
-            if tou_nach_lauf:
-                print(f"::warning::SOC-Sicherung: SOC {soc:.0f} % <= {WR_SOC_SICHERUNG} % → Wechselrichter AN "
-                      "(Zwangsladung möglich)")
+        if (not tou_nach_lauf or pflicht) and wr_aus_laut_protokoll():
+            if not tou_nach_lauf:
+                LOG["wr_grund"] = "TOU aus → "
+            elif now.month not in WR_AUS_MONATE:
+                LOG["wr_grund"] = "Saisonende → "
+            else:
+                LOG["wr_grund"] = f"{naechte} Nächte aus → "
+                print(f"Wechselrichter war {naechte} Nächte am Stück aus → AN bis zum Abend (Zwangsladung möglich)")
             try:
                 ok = wr_schalten(True, False)
             except Fehler as e:   # Cloud/Web nicht erreichbar → wie unbestätigt (zweimal = Mail)
                 print(f"::warning::Wechselrichter AN fehlgeschlagen: {e}")
-                protokolliere("WR_AN", LOG.get("soc"), f"TOU aus → unbestätigt ({e})")
+                protokolliere("WR_AN", LOG.get("soc"), f"{LOG['wr_grund']}unbestätigt ({e})")
                 ok = False
             if not ok:
                 zuvor = any(e["ereignis"] == "WR_AN" and "unbestätigt" in e["info"]
@@ -1493,7 +1535,7 @@ def wr_automatik(now: datetime, tou_nach_lauf: bool) -> int:
                     print("FEHLER: Wechselrichter zweimal nicht eingeschaltet – bitte in der App prüfen!")
                     protokolliere("FEHLER", None, "Wechselrichter zweimal nicht eingeschaltet")
                     rc = 1
-        elif (tou_nach_lauf and now.month in WR_AUS_MONATE and not sicherung and not wr_aus_laut_protokoll()
+        elif (tou_nach_lauf and not tag and now.month in WR_AUS_MONATE and not wr_aus_laut_protokoll()
               and not any(e["nacht"] == nacht_datum(now).isoformat() and e["ereignis"] == "WR_AUS"
                           for e in lies_ereignisse())):
             LOG["wr_grund"] = "TOU an → "

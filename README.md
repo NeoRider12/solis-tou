@@ -164,7 +164,8 @@ Der Speicher-Wechselrichter (RAI) schaltet nur den Akku parallel zum Netz auf �
   2. `wr-aus` – in der App prüfen, ob der Wechselrichter vom Netz geht; `wr-status` zeigt „aus“.
   3. `wr-an` – wieder einschalten, `wr-status` zeigt „an“.
   4. Relais im Wechselrichter einmal mit eigenen Augen prüfen, dann `WR_AUS_AKTIV = True`.
-- **SOC-Sicherung:** Bei SOC ≤ 7 % (Force-Charge-SOC 5 % + 2, `WR_SOC_SICHERUNG`) wird der Wechselrichter eingeschaltet bzw. nicht mehr ausgeschaltet, damit die Zwangsladung bei 4 % notfalls greifen kann (Warnung im Protokoll).
+- **Höchstens 5 Nächte am Stück aus** (`WR_MAX_NAECHTE`): Danach schaltet ihn der Morgenlauf ein, er bleibt bis zum Abend an. So kann die Zwangsladung (Force-Charge-SOC 11 %, vom BMS je Modul ausgelöst) greifen – der Gesamt-SOC zeigt ein fast leeres Einzelmodul (z. B. US3000C neben US5000) nicht an. Nach Ende Januar geht er tagsüber ebenfalls wieder an.
+- **`akku`** (nur lesen): zeigt alle Akku-/BMS-Felder aus `inverterDetail`, um Einzelmodul-Werte oder Lade-/Entladegrenzen zu finden.
 - **Fehler:** Klappt das Ausschalten nicht (Cloud/Web nicht erreichbar), versucht es der nächste Lauf erneut – nur Warnung. Klappt das Einschalten zweimal hintereinander nicht, kommt eine Fehlermail.
 
 ## Entladegrenze im Winter
