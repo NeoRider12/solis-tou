@@ -16,8 +16,8 @@ Charge slot 1 in the inverter is set to **0.1 A**. While TOU is on, the inverter
 
 | Month | Evening | SOC ≤ | OSOC | FSOC | INV Switch? |
 |---|---|---|---|---|---|
-| Jan | 17:15 | 40 % | 40 % | 20 % | Yes |
-| Feb | 18:15 | 30 % | 30 % | 11 % | No |
+| Jan | 16:15\* | 40 % | 40 % | 20 % | Yes |
+| Feb | 17:15\* | 30 % | 30 % | 11 % | No |
 | Mar | 18:15 (DST 19:15) | 15 % | 15 % | 11 % | No |
 | Apr | 20:15 | 15 % | 15 % | 11 % | No |
 | May–Aug | 21:15 | 15 % | 15 % | 11 % | No |
@@ -26,7 +26,7 @@ Charge slot 1 in the inverter is set to **0.1 A**. While TOU is on, the inverter
 | Nov | 17:15 | 30 % | 30 % | 11 % | No |
 | Dec | 16:15 | 40 % | 40 % | 20 % | Yes |
 
-- **Evening** = evening start = start of charge slot 1 (DST = while daylight saving time applies, std. = from standard time on).
+- **Evening** = evening start = start of charge slot 1 (DST = while daylight saving time applies, std. = from standard time on). \* January and February deliberately one hour earlier than the rule: with the modules facing south, the sun is already off them at around 15:00 in winter, and during winter sleep the charge slot is fixed (00:00–23:59), so this costs no write operations.
 - **SOC ≤** = TOU on as soon as the SOC drops to this value (only used inside the script, costs no write operations).
 - **OSOC** = overdischarge SOC (discharge limit), deliberately equal to the threshold. **FSOC** = force-charge SOC, always below OSOC. The script writes both to the inverter, see *Overdischarge and force-charge SOC*.
 - **INV Switch?** = inverter off at night (with TOU on) and back on (with TOU off, or after 7 nights at the latest), see *Inverter off at night*.
@@ -199,7 +199,7 @@ The **force-charge SOC** (FSOC, **CID 160**) is synchronised the same way: **20 
 
 ```python
 MONATSPLAN = {
-    1:  {"abend": 17, "soc": 40, "odsoc": 40, "fsoc": 20},   # Dec/Jan 40/40/20, Nov/Feb 30/30
+    1:  {"abend": 16, "soc": 40, "odsoc": 40, "fsoc": 20},   # Dec/Jan 40/40/20, Nov/Feb 30/30
     # …
     3:  {"abend": 18, "abend_sz": 19, "soc": 15},   # abend_sz = while DST applies
     # …

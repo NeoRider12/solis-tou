@@ -80,13 +80,16 @@ import requests
 #   fsoc     = Zwangslade-SOC (Force-Charge-SOC) für diesen Monat; fehlt der Eintrag, gilt
 #              FSOC_NORMAL. Muss unter odsoc liegen. Wird nur geschrieben, wenn er sich ändert.
 # Abendbeginn = Sonnenuntergang −1 Std., spätester Wert des Monats, auf volle Stunde aufgerundet.
+# Januar und Februar bewusst 1 Std. früher: Die Sonne ist dann schon gegen 15 Uhr von den Modulen weg,
+# und im Winterschlaf steht der Ladeslot fest (00:00-23:59) – die Änderung kostet keinen Schreibvorgang.
 # cron-job.org startet stündlich rund um die Uhr – Änderungen am Abendbeginn brauchen dort nichts.
 # Nov + Feb: Schwelle UND Entladegrenze 30 % (Winterpuffer, Akku hungert nicht bei 15 %), sonst 15/15.
 # Dez + Jan: 40/40 und Zwangslade-SOC 20 % – der Wechselrichter ist dann oft tagelang aus, und das
 # kleinere Modul (US3000C neben 3× US5000) läuft schneller leer, als der Gesamt-SOC zeigt.
 MONATSPLAN = {
-    1:  {"abend": 17, "soc": 40, "odsoc": 40, "fsoc": 20},
-    2:  {"abend": 18, "soc": 30, "odsoc": 30},
+    1:  {"abend": 16, "soc": 40, "odsoc": 40, "fsoc": 20},   # Ausnahme: 1 Std. früher (Südausrichtung,
+                                                             # Sonne im Winter ab ca. 15 Uhr weg)
+    2:  {"abend": 17, "soc": 30, "odsoc": 30},   # Ausnahme wie Januar
     3:  {"abend": 18, "abend_sz": 19, "soc": 15},
     4:  {"abend": 20, "soc": 15},
     5:  {"abend": 21, "soc": 15},
