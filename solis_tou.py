@@ -445,6 +445,32 @@ def _kennzahlen(naechte: list[dict]) -> tuple[int, int, str, str, int]:
             sum(n["fehler"] for n in naechte))
 
 
+def _statuszeile(now: datetime) -> str:
+    """Kurzer Stand im Kopf von PROTOKOLL.md (schmal fürs Handy), leer außerhalb des Winterschlafs.
+    Dez/Jan: Tage seit der Wechselrichter aus ist (gleiche Zählung wie WR_MAX_NAECHTE) + Status.
+    Nov/Feb: nur Tage seit dem letzten Wecken."""
+    ev = lies_ereignisse()
+    if WR_AUS_AKTIV and now.month in WR_AUS_MONATE:
+        start, an = None, None
+        for e in ev:
+            if e["ereignis"] == "WR_AUS" and start is None:
+                start = date.fromisoformat(e["nacht"])
+            elif e["ereignis"] == "WR_AN" and "unbestätigt" not in e["info"]:
+                start, an = None, e
+        tage = (now.date() - start).days if start else 0
+        zuletzt = f" (zuletzt {datetime.strptime(an['zeit'], '%Y-%m-%d %H:%M'):%d.%m. %H:%M})" if an else ""
+        pflicht_heute = (start is None and an is not None and "Nächte aus" in an["info"]
+                         and an["zeit"][:10] == f"{now:%Y-%m-%d}" and phase(now) == "aus")
+        status = "WR bleibt heute an" if pflicht_heute or tage >= WR_MAX_NAECHTE else "WR darf ausgehen"
+        return f"Tage ohne Wecken: {tage}/{WR_MAX_NAECHTE}{zuletzt}  \nStatus: {status}"
+    if now.month in WINTERSCHLAF_MONATE:
+        wecken = [e for e in ev if e["ereignis"] == "WECKEN"]
+        if wecken:
+            zuletzt = datetime.strptime(wecken[-1]["zeit"], "%Y-%m-%d %H:%M")
+            return f"Tage ohne Wecken: {(now.date() - zuletzt.date()).days} (zuletzt {zuletzt:%d.%m. %H:%M})"
+    return ""
+
+
 def erzeuge_markdown() -> str:
     """Erzeugt PROTOKOLL.md (letzte PROTOKOLL_TAGE Nächte + Monatsübersicht) und gibt den Text zurück."""
     nach_nacht: dict[date, list[dict]] = {}
@@ -510,6 +536,7 @@ def erzeuge_markdown() -> str:
         "",
         f"Stand {datetime.now():%d.%m.%Y %H:%M} · automatisch erzeugt",
         "",
+        *([z, ""] if (z := _statuszeile(datetime.now())) else []),
         "Springen zu: [Hinweise](#hinweise-zur-nacht-datum) · [Monate](#monate) · [Legende](#legende)",
         "",
         "## Nächte",
